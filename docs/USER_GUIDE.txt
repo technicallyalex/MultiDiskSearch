@@ -17,8 +17,10 @@ Opening the application from the Start menu displays the launch instructions.
 Search and relink
 1. Add the media disks or folders you want to search.
 2. Click Find missing media.
-3. Review the results. Use Sources to choose between duplicate files.
-4. Click Relink matches, then save the project in Resolve.
+3. Review the results. Use Choose source to review duplicate files.
+4. A shared Media Pool source is relinked in every timeline that uses it,
+   even when you searched only the current timeline. Click Relink matches,
+   check the results, then save the project in Resolve.
 
 Search locations are saved automatically. Protected system folders and directory
 links are excluded. Progress shows completed folders/clips once totals are known.

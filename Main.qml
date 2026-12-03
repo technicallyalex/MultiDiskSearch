@@ -356,7 +356,7 @@ ApplicationWindow {
                                     Label { text: "Original  " + modelData.old; color: "#999999"; elide: Text.ElideMiddle; Layout.fillWidth: true; ToolTip.visible: originalHover.hovered; ToolTip.text: modelData.old; HoverHandler { id: originalHover } }
                                     Label { text: modelData.target ? "Found     " + modelData.target : "Source has not been selected"; color: modelData.target ? "#cccccc" : "#777777"; elide: Text.ElideMiddle; Layout.fillWidth: true; ToolTip.visible: targetHover.hovered; ToolTip.text: modelData.target; HoverHandler { id: targetHover } }
                                 }
-                                ActionButton { text: "Sources"; enabled: !backend.busy && modelData.status !== "Relinked" && modelData.status !== "Not found"; onClicked: backend.showCandidates(modelData.sourceIndex) }
+                                ActionButton { text: modelData.status === "Choose duplicate" ? "Choose source" : "Sources"; enabled: !backend.busy && modelData.status !== "Relinked" && modelData.status !== "Not found"; onClicked: backend.showCandidates(modelData.sourceIndex) }
                             }
                         }
                     }
