@@ -50,8 +50,8 @@ See the [v1.1.0 release](https://github.com/technicallyalex/MultiDiskSearch/rele
 2. **Launch the tool from Resolve's top menu:** **Workspace > Workflow Integrations > MultiDiskSearch**.
 3. **Add search locations.** In **Search Locations**, click **+ Add disk or folder** for each media disk or folder. Your choices are saved for future sessions.
 4. **Run the search.** Choose a scope and search method, then click **Find missing media**. To inspect or refresh the file index, open **Settings**.
-5. **Review the results.** In **Missing Media**, inspect the original and found paths. Use the text and status filters to narrow the list. For duplicate filenames, click **Sources**, select the correct file and click **Use selected source**.
-6. **Relink and save.** Click **Relink** on the search toolbar. Check the results, then save your project in Resolve.
+5. **Review the results.** In **Missing Media**, inspect the original and found paths. Use the text and status filters to narrow the list. For duplicate filenames, click **Choose source**, select the correct file and click **Use selected source**.
+6. **Relink and save.** A shared Media Pool source is relinked in every timeline that uses it, even when you searched only the current timeline. Click **Relink** on the search toolbar, check the results, then save the project in Resolve.
 
 Launch through Resolve, rather than the Windows Start menu, to connect the tool to your open project.
 
