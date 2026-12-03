@@ -28,6 +28,10 @@ jobs:
           choco install nsis --version=3.12 --yes --no-progress
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          New-Item -ItemType Directory -Path build-tools/licenses -Force | Out-Null
+          $qtLicenses = 'https://raw.githubusercontent.com/qt/qtbase/v6.12.0/LICENSES'
+          Invoke-WebRequest "$qtLicenses/LGPL-3.0-only.txt" -OutFile build-tools/licenses/LGPL-3.0.txt
+          Invoke-WebRequest "$qtLicenses/GPL-3.0-only.txt" -OutFile build-tools/licenses/GPL-3.0.txt
           python tools/build_installer.py --nsis $nsis
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
