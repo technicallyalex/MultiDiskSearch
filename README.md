@@ -36,13 +36,13 @@ Resolve also offers a deep disk search; see Blackmagic Design's [relinking guide
 
 ### Install
 
-1. [Download the Windows installer](https://github.com/technicallyalex/MultiDiskSearch/releases/download/v1.1.0/MultiDiskSearch-1.1.0-Setup.exe), then run **MultiDiskSearch-1.1.0-Setup.exe**.
+1. [Download the Windows installer](https://github.com/technicallyalex/MultiDiskSearch/releases/download/v1.1.2/MultiDiskSearch-1.1.2-Setup.exe), then run **MultiDiskSearch-1.1.2-Setup.exe**.
 2. Follow the setup wizard and approve the Windows administrator prompt when requested.
 3. Restart DaVinci Resolve Studio.
 
 The installer includes the runtime and registers the integration. **No separate Python installation or package downloads are required.**
 
-See the [v1.1.0 release](https://github.com/technicallyalex/MultiDiskSearch/releases/tag/v1.1.0) for release notes and the installer SHA-256 checksum. For future releases, use **Settings > Check for updates**.
+See the [v1.1.2 release](https://github.com/technicallyalex/MultiDiskSearch/releases/tag/v1.1.2) for release notes and the installer SHA-256 checksum. For future releases, use **Settings > Check for updates**.
 
 ## Using MultiDiskSearch in Resolve
 
@@ -50,8 +50,8 @@ See the [v1.1.0 release](https://github.com/technicallyalex/MultiDiskSearch/rele
 2. **Launch the tool from Resolve's top menu:** **Workspace > Workflow Integrations > MultiDiskSearch**.
 3. **Add search locations.** In **Search Locations**, click **+ Add disk or folder** for each media disk or folder. Your choices are saved for future sessions.
 4. **Run the search.** Choose a scope and search method, then click **Find missing media**. To inspect or refresh the file index, open **Settings**.
-5. **Review the results.** In **Missing Media**, inspect the original and found paths. Use the text and status filters to narrow the list. For duplicate filenames, click **Choose source**, select the correct file and click **Use selected source**.
-6. **Relink and save.** A shared Media Pool source is relinked in every timeline that uses it, even when you searched only the current timeline. Click **Relink** on the search toolbar, check the results, then save the project in Resolve.
+5. **Review the results.** Clips with a single match are ready automatically. For duplicates, click **Choose source** or enable **Settings > Multiple matches > Pick closest path** for your next search.
+6. **Relink and save.** Click **Relink** on the search toolbar. Check the results, then save your project in Resolve.
 
 Launch through Resolve, rather than the Windows Start menu, to connect the tool to your open project.
 
@@ -67,17 +67,19 @@ The first index build reads through your folders. After that, MultiDiskSearch ca
 | **Index first, then disks** | Use the catalog first, then scan the saved locations for filenames with no usable indexed match. |
 | **Drives directly** | Scan the saved locations for every missing filename using the files currently on disk. |
 
-Open **Settings** to choose where the index is stored, see how much disk space it uses, or select **Refresh all**. Automatic updates are on by default while MultiDiskSearch is open. It catches up when you reopen the app or reconnect a drive. MultiDiskSearch checks indexed candidates against the drive. Review those matches through **Sources** before relinking.
+Open **Settings** to choose where the index is stored, see how much disk space it uses, or select **Refresh all**. Automatic updates are on by default while MultiDiskSearch is open. It catches up when you reopen the app or reconnect a drive. MultiDiskSearch checks indexed candidates against the drive.
 
 ## Matching and thumbnails
 
 Matching uses the original **filename and extension**, ignoring case. It does not compare footage contents, duration or timecode. Review sources carefully when cameras reuse filenames.
 
-If a location cannot be searched, source selection becomes manual because that location may contain additional duplicates. Reconnect the disk or correct its access permissions and search again for a complete result.
+**Pick closest path** prefers the candidate that preserves the most consecutive folders immediately above the file. If candidates tie or share none of those folders, the clip still needs review. Use **Change source** to override an automatic pick before relinking.
+
+When every clip has a candidate, results show **All sources found**. If one or more clips remain unmatched and coverage is limited, open **Coverage details** to see what the search could check. Use **Search drives directly** after a limited index search to check the saved locations for files currently on disk.
 
 Current timeline scope includes direct audio and video sources. Nested timeline, compound clip and multicam internals are outside that scope. Relinking a shared Media Pool source affects every timeline that uses it.
 
-Thumbnails come from Resolve where available. An optional locally installed FFmpeg can also generate previews of found sources; FFmpeg is not bundled or required for relinking. Some media may display a placeholder when a preview is unavailable.
+Thumbnails come from Resolve where available. An optional local FFmpeg installation can generate previews of found sources. When a preview is unavailable, a file-type icon identifies the source in the picker.
 
 Automatic matching does not cover renamed footage, image-sequence patterns, spanned camera packages or advanced synced-media/subclip workflows.
 

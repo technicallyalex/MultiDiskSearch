@@ -3,17 +3,122 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 from unittest.mock import Mock, patch
-from PySide6.QtCore import QUrl, QEventLoop, QTimer
+from PySide6.QtCore import QObject, QMetaObject, QUrl, QEventLoop, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QNetworkReply
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from qt_app import Controller, load_fonts, brand_icon
+from search_engine import search, search_index_first
 
 
 class QuickTests(unittest.TestCase):
+    def test_candidate_thumbnails_update_their_rows_without_resetting_the_picker(self):
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            controller = Controller(Mock(), Path(temp) / 'settings.json')
+            controller.receive('rows', [dict(key='0', name='clip.mov', old='X:/clip.mov', target='',
+                                             status='Searching', thumbnail='', previewLabel='')])
+            paths = ['E:/clip.mov', 'F:/clip.mov', 'G:/clip.mov']
+            controller.receive('matched', ({'clip.mov': set(paths)}, [], False))
+            controller.showCandidates(0)
+            model = controller.candidateModel
+            changed = Mock()
+            reset = Mock()
+            model.dataChanged.connect(changed)
+            model.modelReset.connect(reset)
+            previews = dict(zip(paths, ['data:image/jpeg;base64,first', 'data:image/jpeg;base64,second', '']))
+            with patch('qt_app.file_thumbnail', side_effect=lambda path, cancel: previews[path]):
+                controller.loadCandidatePreviews()
+                self.assertTrue(controller._candidate_preview_worker.wait(5000))
+                app.processEvents()
+            for index, path in enumerate(paths):
+                self.assertEqual(model.data(model.index(index), model.entry_role),
+                                 dict(path=path, folder=path[:2], thumbnail=previews[path], loading=False,
+                                      mediaKind='video', metadata='File details unavailable'))
+            self.assertEqual(changed.call_count, 3)
+            reset.assert_not_called()
+            self.assertFalse(controller.rows[0]['target'])
+
+    def test_duplicate_policy_prefers_preserved_parent_folders_and_leaves_ties(self):
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            config = Path(temp) / 'settings.json'
+            controller = Controller(Mock(), config)
+            original = 'X:/Project/Camera/Card01/clip.mov'
+            closest = r'\\MediaServer\Archive\Backup\PROJECT\Camera\CARD01\clip.mov'
+            partial = 'E:/Other/Card01/clip.mov'
+            unrelated = 'F:/Downloads/clip.mov'
+            row = dict(key='0', name='clip.mov', old=original, target='', status='Searching',
+                       thumbnail='', previewLabel='')
+            controller.receive('rows', [row])
+            matches = {'clip.mov': {unrelated, partial, closest}}
+            controller.receive('matched', (matches, [], False))
+            self.assertEqual(controller.duplicatePolicy, 'manual')
+            self.assertFalse(controller.rows[0]['target'])
+            picker = Mock()
+            controller.candidatesReady.connect(picker)
+            controller.showCandidates(0)
+            picker.assert_called_once_with([closest, partial, unrelated], 0)
+
+            controller.setDuplicatePolicy('closest')
+            self.assertEqual(Controller(Mock(), config).duplicatePolicy, 'closest')
+            self.assertFalse(controller.rows[0]['target'], 'The setting applies to the next search')
+            controller.receive('matched', (matches, [], False))
+            self.assertEqual(controller.rows[0]['target'], closest)
+            self.assertEqual(controller.rows[0]['status'], 'Closest path')
+            matches['clip.mov'].add('F:/Archive/Project/Camera/Card01/clip.mov')
+            controller.receive('matched', (matches, [], False))
+            self.assertFalse(controller.rows[0]['target'])
+            controller.receive('matched', ({'clip.mov': {unrelated, 'G:/Other/clip.mov'}}, [], False))
+            self.assertFalse(controller.rows[0]['target'])
+
+    def test_scroll_position_survives_progress_index_and_preview_updates(self):
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            controller = Controller(Mock(), Path(temp) / 'settings.json')
+            controller._roots = [dict(name=f'Disk {i}', path=f'E:/Footage/{i}') for i in range(25)]
+            controller.rootsChanged.emit()
+            controller.receive('rows', [dict(key=str(i), name=f'Clip {i}', old=f'X:/{i}.mov', target='',
+                                             status='Searching', thumbnail='', previewLabel='') for i in range(25)])
+            engine = QQmlApplicationEngine()
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.rootContext().setContextProperty('backend', controller)
+            engine.load(QUrl.fromLocalFile(str(PROJECT_ROOT / 'Main.qml')))
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            locations = window.findChild(QObject, 'searchLocations')
+            media = window.findChild(QObject, 'missingMedia')
+            dialog = window.findChild(QObject, 'indexDialog')
+            indexed = window.findChild(QObject, 'indexedLocations')
+            QMetaObject.invokeMethod(dialog, 'open')
+            QTest.qWait(100)
+            views = (locations, media, indexed)
+            for view in views:
+                self.assertEqual(view.property('count'), 25)
+                view.setProperty('contentY', 700.0)
+            QTest.qWait(50)
+            positions = [view.property('contentY') for view in views]
+            self.assertTrue(all(position > 0 for position in positions), positions)
+            for i in range(12):
+                controller.receive('location', (f'e:\\footage\\{i}', dict(state='Searching', folders=i, files=i)))
+                controller.receive('thumbnail', (i, '', f'Preview {i}'))
+                QTest.qWait(15)
+                self.assertEqual([view.property('contentY') for view in views], positions)
+            controller.receive_auto('labels', (controller.indexFolder, {'e:\\footage\\5': 'Indexed 5 files'}))
+            QTest.qWait(40)
+            self.assertEqual([view.property('contentY') for view in views], positions)
+            self.assertFalse(warnings, warnings)
+            window.close()
+            engine.deleteLater()
+            app.processEvents()
+
     def test_update_check_compares_versions_and_uses_repository_link(self):
         app = QGuiApplication.instance() or QGuiApplication([])
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
@@ -48,7 +153,7 @@ class QuickTests(unittest.TestCase):
             controller.configureSearch('project', 'direct', 2)
             self.assertEqual(Controller(Mock(), config).maxWorkers, 2)
 
-    def test_index_first_options_size_and_per_filename_review(self):
+    def test_index_first_readies_single_matches_and_preserves_duplicate_choice(self):
         app=QGuiApplication.instance() or QGuiApplication([])
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
             config=Path(temp)/'settings.json'
@@ -57,15 +162,26 @@ class QuickTests(unittest.TestCase):
             self.assertEqual(Controller(Mock(),config).searchMethod,'index_first')
             self.assertEqual(controller.indexDiskSize,'0 B')
             rows=[dict(key=str(i),name=name,old='X:/'+name,target='',status='Searching',thumbnail='',previewLabel='')
-                  for i,name in enumerate(('cached.mov','new.mov'))]
+                  for i,name in enumerate(('cached.mov','new.mov','duplicate.mov'))]
             controller.receive('rows',rows)
-            controller.receive('matched',({'cached.mov':{'E:/cached.mov'},'new.mov':{'E:/new.mov'}},
-                ['Cached snapshot requires review'],False,{'new.mov'}))
-            self.assertEqual(controller.rows[0]['target'],'')
+            matches = {'cached.mov':{'E:/cached.mov'},'new.mov':{'E:/new.mov'},
+                       'duplicate.mov':{'E:/duplicate.mov','F:/duplicate.mov'}}
+            controller.receive('matched',(matches,['Cached snapshot requires review'],False,{'new.mov'}))
+            self.assertEqual(controller.rows[0]['target'],'E:/cached.mov')
             self.assertEqual(controller.rows[1]['target'],'E:/new.mov')
-            self.assertEqual(controller.readyCount,1)
+            self.assertEqual(controller.rows[2]['target'],'')
+            self.assertEqual(controller.duplicateCount,1)
+            self.assertEqual(controller.readyCount,2)
+            picker = Mock()
+            controller.candidatesReady.connect(picker)
+            controller.showCandidates(0)
+            picker.assert_not_called()
+            controller.showCandidates(2)
+            picker.assert_called_once_with(sorted(matches['duplicate.mov']), 2)
+            controller.receive('matched',(matches,[],True))
+            self.assertEqual(controller.readyCount,0)
 
-    def test_indexed_controller_search_requires_review_and_persists_options(self):
+    def test_indexed_controller_search_readies_unique_match_and_persists_options(self):
         app = QGuiApplication.instance() or QGuiApplication([])
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
             root = Path(temp) / 'Footage'
@@ -97,11 +213,8 @@ class QuickTests(unittest.TestCase):
                 controller.find()
                 wait()
                 self.assertEqual(controller.timelineName,'Edit')
-                self.assertEqual(controller.readyCount,0)
-                self.assertEqual(controller.rows[0]['status'],'Review source')
-                controller.chooseCandidate(0,str(target))
-                wait()
                 self.assertEqual(controller.readyCount,1)
+                self.assertEqual(controller.rows[0]['target'],str(target))
             reopened=Controller(bridge,config)
             self.assertEqual((reopened.searchScope,reopened.searchMethod,reopened.maxWorkers),('timeline','index',2))
             self.assertIn('1 files',reopened.roots[0]['indexDetail'])
@@ -113,22 +226,91 @@ class QuickTests(unittest.TestCase):
         self.assertFalse(icon.pixmap(32, 32).isNull())
         self.assertFalse(icon.pixmap(256, 256).isNull())
 
-    def test_incomplete_search_requires_review_and_failure_keeps_retry(self):
+    def test_incomplete_search_keeps_coverage_details_and_relink_retry(self):
         app = QGuiApplication.instance() or QGuiApplication([])
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
             controller = Controller(Mock(), Path(temp) / 'settings.json')
             original = dict(key='0', name='Clip', old='X:/clip.mov', target='', status='Searching', thumbnail='', previewLabel='No preview available')
-            controller.receive('rows', [original])
+            unmatched = dict(original, key='1', name='Other', old='X:/other.mov')
+            controller.receive('rows', [original, unmatched])
             controller.receive('matched', ({'clip.mov':{'Z:/clip.mov'}}, ['Unavailable: Y:/'], False))
-            self.assertEqual(controller.rows[0]['status'], 'Review source')
-            self.assertEqual(controller.readyCount, 0)
+            self.assertEqual(controller.rows[0]['status'], 'Match')
+            self.assertEqual(controller.rows[1]['status'], 'Coverage limited')
+            self.assertEqual(controller.missingCount, 1)
+            self.assertEqual(controller.readyCount, 1)
+            self.assertIn('Unavailable: Y:/', controller.errors)
             self.assertEqual(original['status'], 'Searching')
-            controller.rows[0]['target'] = 'Z:/clip.mov'
             controller.receive('relinked', (0, 'Source disappeared'))
             self.assertEqual(controller.rows[0]['target'], 'Z:/clip.mov')
-            controller.rows.append(dict(original, key='1', name='Other'))
+            self.assertEqual(controller.rows[0]['relinkError'], 'Source disappeared')
+            controller.configureSearch('timeline', 'index', 2)
+            self.assertEqual(controller.rows[0]['target'], 'Z:/clip.mov')
+            self.assertEqual(controller.searchState, 'incomplete')
+            self.assertTrue(controller.scan_complete)
             controller.setFilter('Other', 'All clips')
             self.assertEqual(controller.displayRows[0]['sourceIndex'], 1)
+
+    def test_search_banner_reports_found_sources_independently_of_coverage_notes(self):
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            folder = Path(temp)
+            media = folder / 'Footage'
+            media.mkdir()
+            rows = [dict(key=str(i), name=f'clip{i}.mov', old=f'X:/clip{i}.mov',
+                         target='', status='Searching', thumbnail='', previewLabel='')
+                    for i in range(22)]
+            names = {row['name'] for row in rows}
+            for name in names:
+                (media / name).touch()
+            roots = [str(media)]
+            index_folder = str(folder / 'Index')
+            _, errors, stopped = search(roots, set(), Event(), index_folder=index_folder, refresh=True)
+            self.assertEqual((errors, stopped), ([], False))
+            result = search_index_first(roots, names, Event(), index_folder=index_folder)
+            self.assertIn('Cached snapshot', '\n'.join(result[1]))
+            self.assertEqual(result[3], set())
+
+            controller = Controller(Mock(), folder / 'settings.json')
+            controller._last_search_method = 'index_first'
+            controller._searched_locations = 1
+            engine = QQmlApplicationEngine()
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.rootContext().setContextProperty('backend', controller)
+            engine.load(QUrl.fromLocalFile(str(PROJECT_ROOT / 'Main.qml')))
+            self.assertTrue(engine.rootObjects(), '\n'.join(warnings))
+            root = engine.rootObjects()[0]
+            banner = root.findChild(QObject, 'coverageStatus')
+            summary = root.findChild(QObject, 'matchSummary')
+            fallback = root.findChild(QObject, 'directSearchFallback')
+            controller.receive('rows', rows)
+            controller.receive('matched', result)
+            controller.receive('phase', ('Loading previews', 22, 22))
+            controller.receive('finished', None)
+            self.assertEqual(controller.searchState, 'complete')
+            self.assertEqual(controller.phase, 'Complete')
+            self.assertIn('Cached snapshot', controller.errors)
+            self.assertEqual(banner.property('text'), 'All sources found')
+            self.assertEqual(summary.property('text'), '22 ready')
+            self.assertFalse(fallback.property('visible'))
+
+            incomplete_matches = dict(result[0], **{'clip0.mov': set()})
+            controller.receive('matched', (incomplete_matches, result[1], False, set()))
+            self.assertEqual(banner.property('text'), 'Search coverage limited')
+            self.assertEqual(summary.property('text'), '21 ready  ·  1 still missing')
+            self.assertTrue(fallback.property('visible'))
+            controller.receive('matched', (incomplete_matches, result[1], False, {'clip0.mov'}))
+            self.assertEqual(banner.property('text'), 'Search complete')
+            self.assertEqual(controller.rows[0]['status'], 'Not found')
+            self.assertFalse(fallback.property('visible'))
+            controller.receive('matched', (result[0], result[1], True, set()))
+            self.assertEqual(banner.property('text'), 'Search stopped')
+            self.assertFalse(summary.property('visible'))
+            self.assertFalse(warnings, '\n'.join(warnings))
+            root.close()
+            engine.deleteLater()
+            app.processEvents()
 
     def test_progress_does_not_reset_models(self):
         app = QGuiApplication.instance() or QGuiApplication([])
@@ -183,6 +365,8 @@ class QuickTests(unittest.TestCase):
             controller.relink()
             wait_finished()
             self.assertEqual(controller.rows[0]['status'], 'Relinked')
+            self.assertEqual(controller.rows[0]['relinkedPath'], path)
+            self.assertEqual((controller.readyCount, controller.unresolvedCount, controller.relinkedCount), (0, 0, 1))
             self.assertEqual((controller.completed, controller.total), (1, 1))
 
     def test_qml_loads_and_renders_with_locations_and_media(self):
@@ -203,6 +387,8 @@ class QuickTests(unittest.TestCase):
             controller._phase = 'Complete'
             controller._status = '3 missing clips · 1 match · 1 duplicate · 1 not found'
             controller._done, controller._total = 3, 3
+            controller.rootsChanged.emit()
+            controller.rowsChanged.emit()
             engine = QQmlApplicationEngine()
             warnings = []
             engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))

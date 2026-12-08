@@ -1,3 +1,25 @@
+# MultiDiskSearch 1.1.2
+
+### See what’s ready to relink
+
+- **All sources found** now appears when every missing clip has at least one candidate. The results count shows clips ready to relink, clips that need review, and clips still missing.
+- If a clip is still missing and search coverage is limited, open **Coverage details** to see which locations were unavailable or checked through the index. After an index search, **Search drives directly** checks the files currently on disk.
+- Clips with a single match are ready to relink automatically, including matches from the file index.
+
+### Review duplicate sources
+
+- The source picker shows a thumbnail or file-type icon for each candidate and highlights the folders that distinguish the paths.
+- Manual review is the default. To pick automatically when one candidate preserves more of the original folder path than the others, choose **Settings > Multiple matches > Pick closest path**. Ties still need review, and **Change source** lets you override an automatic pick.
+- The results and locations panels keep their scroll position as progress and thumbnails update.
+
+### Update
+
+Use **Settings > Check for updates** or run the Windows installer from this release. Approve the Windows prompt, then reopen MultiDiskSearch from **Workspace > Workflow Integrations** in Resolve.
+
+# MultiDiskSearch 1.1.1
+
+- Labeled the duplicate-source action **Choose source** and clarified how relinking shared Media Pool sources affects other timelines.
+
 # MultiDiskSearch 1.1.0
 
 - Search independent drives in parallel with automatic worker scheduling and per-location progress.

@@ -1,6 +1,7 @@
 """Qt Quick frontend; no Resolve or Qt libraries are loaded into each other."""
 import base64
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -12,13 +13,14 @@ import threading
 import argparse
 import time
 from copy import deepcopy
+from datetime import datetime
 
-from PySide6.QtCore import QObject, Property, Signal, Slot, QThread, QUrl, QTimer
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QThread, QUrl, QTimer
 from PySide6.QtGui import QGuiApplication, QFontDatabase, QIcon
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
-from relink_core import filename, location_name, protected_location
+from relink_core import filename, location_name, protected_location, rank_sources, select_source
 from version import VERSION
 from search_engine import search, search_index_first, index_disk_usage, format_bytes, FileIndex, canonical, roots_for_search
 from auto_index import ChangeMonitor, apply_changes
@@ -102,6 +104,113 @@ def file_thumbnail(path, cancel):
     return ''
 
 
+def candidate_media_kind(path):
+    extension = ntpath.splitext(path)[1].casefold()
+    if extension in {'.mov', '.mp4', '.m4v', '.mkv', '.avi', '.mxf', '.webm', '.wmv', '.mpg',
+                     '.mpeg', '.mts', '.m2ts', '.ts', '.braw', '.r3d', '.ari', '.arx', '.crm', '.3gp'}:
+        return 'video'
+    if extension in {'.wav', '.wave', '.bwf', '.aiff', '.aif', '.aifc', '.mp3', '.m4a', '.aac',
+                     '.flac', '.ogg', '.opus', '.wma', '.alac', '.ac3', '.caf', '.mka', '.aax'}:
+        return 'audio'
+    if extension in {'.png', '.jpg', '.jpeg', '.jpe', '.tif', '.tiff', '.gif', '.bmp', '.webp',
+                     '.heic', '.heif', '.avif', '.exr', '.dpx', '.dng', '.tga', '.psd', '.ico',
+                     '.cr2', '.cr3', '.nef', '.arw', '.raf', '.svg'}:
+        return 'image'
+    return 'other'
+
+
+def candidate_metadata(path, cancel):
+    details = []
+    try:
+        stat = os.stat(path)
+        modified = datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M')
+        details.extend((format_bytes(stat.st_size), f'Modified {modified}'))
+    except (OSError, OverflowError, ValueError):
+        return 'File details unavailable'
+    ffprobe = shutil.which('ffprobe')
+    if ffprobe and not cancel.is_set():
+        try:
+            result = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0',
+                                     '-show_entries', 'format=duration:stream=width,height', '-of', 'json', path],
+                                    capture_output=True, check=True, timeout=5,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            media = json.loads(result.stdout)
+            details_for_video = (media.get('streams') or [{}])[0]
+            width, height = details_for_video.get('width'), details_for_video.get('height')
+            if width and height:
+                details.append(f'{width} × {height}')
+            duration = media.get('format', {}).get('duration')
+            if duration and duration != 'N/A':
+                details.append(f'{float(duration):.2f} s')
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    return ' · '.join(details)
+
+
+def distinguishing_folders(paths):
+    folders = [ntpath.dirname(path.replace('/', '\\')).rstrip('\\').split('\\') for path in paths]
+    start, end = 0, 0
+    shortest = min(map(len, folders))
+    while start < shortest and len({parts[start].casefold() for parts in folders}) == 1:
+        start += 1
+    while end < shortest - start and len({parts[-end - 1].casefold() for parts in folders}) == 1:
+        end += 1
+    # Include a shared parent for a candidate whose folder is itself the common prefix.
+    return ['\\'.join(parts[start:len(parts) - end] or parts[-1:]) for parts in folders]
+
+
+class EntryListModel(QAbstractListModel):
+    """Keep delegates in place when progress, previews or statuses change."""
+    entry_role = Qt.ItemDataRole.UserRole + 1
+
+    def __init__(self, identity, parent):
+        super().__init__(parent)
+        self._entries = []
+        self._identity = identity
+
+    def roleNames(self):
+        return {self.entry_role: b'entry'}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._entries)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if index.isValid() and 0 <= index.row() < len(self._entries) and role == self.entry_role:
+            return self._entries[index.row()]
+        return None
+
+    def sync(self, entries):
+        key = self._identity
+        before = [row[key] for row in self._entries]
+        after = [row[key] for row in entries]
+        if before != after:
+            # Keep unchanged ends in place when a root is added or a filter changes membership.
+            start = 0
+            while start < min(len(before), len(after)) and before[start] == after[start]:
+                start += 1
+            old_end, new_end = len(before), len(after)
+            while old_end > start and new_end > start and before[old_end - 1] == after[new_end - 1]:
+                old_end -= 1
+                new_end -= 1
+            if old_end > start:
+                self.beginRemoveRows(QModelIndex(), start, old_end - 1)
+                del self._entries[start:old_end]
+                self.endRemoveRows()
+            if new_end > start:
+                self.beginInsertRows(QModelIndex(), start, new_end - 1)
+                self._entries[start:start] = entries[start:new_end]
+                self.endInsertRows()
+
+        for row, entry in enumerate(entries):
+            self.set_entry(row, entry)
+
+    def set_entry(self, row, entry):
+        if self._entries[row] != entry:
+            self._entries[row] = entry
+            model_index = self.index(row)
+            self.dataChanged.emit(model_index, model_index, [self.entry_role])
+
+
 class Controller(QObject):
     updateChanged = Signal()
     changed = Signal()
@@ -125,11 +234,25 @@ class Controller(QObject):
         self._update_url = ''
         self.config = config or Path(os.environ.get('APPDATA', str(Path.home()))) / 'MultiDiskSearch/settings.json'
         self._roots, self._rows = [], []
+        self._roots_model = EntryListModel('path', self)
+        self._media_model = EntryListModel('key', self)
+        self._candidate_model = EntryListModel('path', self)
+        self._candidate_preview_job = None
+        self._candidate_preview_worker = None
+        self._candidate_preview_cancel = None
+        self.rootsChanged.connect(self.syncRootsModel)
+        self.rowsChanged.connect(self.syncMediaModel)
         self._busy = False
-        self._status = 'Add your media locations, then find missing media.'
+        self._status = ''
         self._phase = 'Ready'
         self._done = self._total = 0
         self._errors = ''
+        self._index_errors = ''
+        self._search_state = 'ready'
+        self._last_search_scope = ''
+        self._last_search_method = ''
+        self._searched_locations = 0
+        self._index_location_states = {}
         self.cancel = threading.Event()
         self.matches = {}
         self.workers = []
@@ -137,6 +260,7 @@ class Controller(QObject):
         self._scope = 'project'
         self._method = 'direct'
         self._max_workers = 0
+        self._duplicate_policy = 'manual'
         self._index_folder = str(self.config.parent / 'Index')
         self._timeline_name = ''
         self._location_states = {}
@@ -169,6 +293,8 @@ class Controller(QObject):
             self._scope = settings.get('scope', 'project') if settings.get('scope') in ('project', 'timeline') else 'project'
             self._method = settings.get('method', 'direct') if settings.get('method') in ('direct', 'index', 'index_first') else 'direct'
             worker_limit = settings.get('worker_limit', 0)
+            if settings.get('duplicate_policy') == 'closest':
+                self._duplicate_policy = 'closest'
             if type(worker_limit) is int and 0 <= worker_limit <= 8:
                 self._max_workers = worker_limit
             self._auto_enabled = settings.get('auto_index', True) is True
@@ -186,6 +312,7 @@ class Controller(QObject):
         except Exception as error:
             self._status = 'Index unavailable: ' + str(error) + '. Rebuild the index or search drives directly.'
         self.refreshIndexUsage()
+        self.syncRootsModel()
         if monitor:
             self._auto_timer.start()
             QTimer.singleShot(0, self.sync_monitor)
@@ -314,13 +441,26 @@ class Controller(QObject):
             self.removeDownloadedUpdate(self._update_installer)
             self._update_installer = None
 
+    rootsModel = Property(QObject, lambda self: self._roots_model, constant=True)
+    mediaModel = Property(QObject, lambda self: self._media_model, constant=True)
+    candidateModel = Property(QObject, lambda self: self._candidate_model, constant=True)
+
+    @Slot()
+    def syncRootsModel(self):
+        self._roots_model.sync(self.roots)
+
+    @Slot()
+    def syncMediaModel(self):
+        self._media_model.sync(self.filtered_rows())
+
     roots = Property('QVariantList', lambda self: [dict(r,
-        scanState=self._location_states.get(canonical(r['path']), {}).get('state', 'Ready'),
+        scanState=self.location_state(r['path']).get('state', 'Ready'),
         scanDetail=self.location_detail(r['path']),
         indexDetail=self._index_labels.get(canonical(r['path']), 'Not indexed'),
         watchState=self._watch_states.get(canonical(r['path']), '')) for r in self._roots], notify=rootsChanged)
     searchScope = Property(str, lambda self: self._scope, notify=changed)
     searchMethod = Property(str, lambda self: self._method, notify=changed)
+    duplicatePolicy = Property(str, lambda self: self._duplicate_policy, notify=changed)
     indexFolder = Property(str, lambda self: self._index_folder, notify=changed)
     indexDiskSize = Property(str, lambda self: self._index_disk_size, notify=changed)
     autoIndexEnabled = Property(bool, lambda self: self._auto_enabled, notify=changed)
@@ -329,6 +469,13 @@ class Controller(QObject):
     @Slot(bool)
     def setAutoIndex(self, enabled):
         self._auto_enabled = enabled
+        self.save()
+
+    @Slot(str)
+    def setDuplicatePolicy(self, policy):
+        if self._busy or policy not in ('manual', 'closest') or policy == self._duplicate_policy:
+            return
+        self._duplicate_policy = policy
         self.save()
 
     @Slot(str, str)
@@ -450,12 +597,25 @@ class Controller(QObject):
     completed = Property(int, lambda self: self._done, notify=changed)
     total = Property(int, lambda self: self._total, notify=changed)
     errors = Property(str, lambda self: self._errors, notify=changed)
-    readyCount = Property(int, lambda self: sum(bool(r['target']) for r in self._rows), notify=changed)
-    duplicateCount = Property(int, lambda self: sum(r['status'] == 'Choose duplicate' for r in self._rows), notify=changed)
-    missingCount = Property(int, lambda self: sum(r['status'] == 'Not found' for r in self._rows), notify=changed)
+    indexErrors = Property(str, lambda self: self._index_errors, notify=changed)
+    searchState = Property(str, lambda self: self._search_state, notify=changed)
+    lastSearchScope = Property(str, lambda self: self._last_search_scope, notify=changed)
+    lastSearchMethod = Property(str, lambda self: self._last_search_method, notify=changed)
+    searchedLocations = Property(int, lambda self: self._searched_locations, notify=changed)
+    readyCount = Property(int, lambda self: sum(bool(r['target']) for r in self._rows), notify=rowsChanged)
+    duplicateCount = Property(int, lambda self: sum(r['status'] == 'Choose duplicate' for r in self._rows), notify=rowsChanged)
+    missingCount = Property(int, lambda self: sum(r['status'] in ('Not found', 'Coverage limited') for r in self._rows), notify=rowsChanged)
+    relinkedCount = Property(int, lambda self: sum(r['status'] == 'Relinked' for r in self._rows), notify=rowsChanged)
+    unresolvedCount = Property(int, lambda self: sum(r['status'] != 'Relinked' for r in self._rows), notify=rowsChanged)
+
+    def location_state(self, path):
+        key = canonical(path)
+        if self._busy and self._phase == 'Refreshing file index' and key in self._index_location_states:
+            return self._index_location_states[key]
+        return self._location_states.get(key) or self._index_location_states.get(key, {})
 
     def location_detail(self, path):
-        data = self._location_states.get(canonical(path), {})
+        data = self.location_state(path)
         return f'{data.get("folders", 0):,} folders · {data.get("files", 0):,} files checked' if data else ''
 
     def location_summary(self):
@@ -470,9 +630,7 @@ class Controller(QObject):
         self._scope = 'timeline' if scope == 'timeline' else 'project'
         self._method = method if method in ('direct', 'index', 'index_first') else 'direct'
         self._max_workers = max(0, min(8, workers))
-        self._timeline_name = ''
         self.save()
-        self.changed.emit()
 
     @Slot(QUrl)
     def setIndexFolder(self, url):
@@ -507,25 +665,19 @@ class Controller(QObject):
     def refresh_locations(self, roots, rebuild=False):
         if self._busy or not roots:
             return
-        self.scan_complete = False
-        self._location_states = {}
-        self._errors = ''
-        self._rows = []
-        self.matches = {}
-        self.rowsChanged.emit()
+        self._index_location_states.clear()
+        self._index_errors = ''
         folder, workers = self._index_folder, self._max_workers
         def task(emit):
             emit('phase', ('Refreshing file index', 0, 0))
             if rebuild:
                 FileIndex.prepare_rebuild(folder)
             _, errors, stopped = search(roots, set(), self.cancel, workers=workers,
-                index_folder=folder, refresh=True, update=lambda root, data: emit('location', (root, data)))
+                index_folder=folder, refresh=True, update=lambda root, data: emit('index_location', (root, data)))
             emit('index_labels', self.index_labels())
-            emit('index_finished', None)
-            if errors:
-                emit('search_errors', '\n'.join(errors))
+            emit('index_errors', '\n'.join(errors))
             emit('status', 'Index refresh stopped; previous snapshots retained.' if stopped else
-                 'Index refresh incomplete; previous snapshots retained for failed locations.' if errors else
+                 'Index refresh incomplete. ' + errors[0] if errors else
                  'Index refreshed. Use file index for fast lookups, or direct search for complete current coverage.')
         self.start(task)
 
@@ -546,10 +698,10 @@ class Controller(QObject):
         query = getattr(self, '_query', '').casefold()
         category = getattr(self, '_category', 'All clips')
         return [dict(row, sourceIndex=index) for index, row in enumerate(self._rows)
-                if (not query or query in ' '.join(str(row.get(k, '')) for k in ('name', 'old', 'target', 'status')).casefold())
+                if (not query or query in ' '.join(str(row.get(k, '')) for k in ('name', 'old', 'target', 'relinkedPath', 'status')).casefold())
                 and (category == 'All clips' or category == 'Ready to relink' and row['target']
-                     or category == 'Needs review' and row['status'] in ('Choose duplicate', 'Review source')
-                     or category == 'Not found' and row['status'] == 'Not found'
+                     or category == 'Needs review' and row['status'] == 'Choose duplicate'
+                     or category in ('No match', 'Not found') and row['status'] in ('Not found', 'Coverage limited')
                      or category == 'Relinked' and row['status'] == 'Relinked')]
 
     @Slot(str, str)
@@ -588,9 +740,10 @@ class Controller(QObject):
             self._done, self._total = data
         elif kind == 'status':
             self._status = data
-        elif kind == 'location':
+        elif kind in ('location', 'index_location'):
             root, value = data
-            self._location_states[root] = value
+            states = self._location_states if kind == 'location' else self._index_location_states
+            states[root] = value
             self.rootsChanged.emit()
         elif kind == 'index_labels':
             self._index_labels = data
@@ -600,48 +753,78 @@ class Controller(QObject):
             self._index_folder = data
             self.save()
             self.refreshIndexUsage()
-        elif kind == 'index_finished':
-            self._rows = []
-            self.matches = {}
-            self.rowsChanged.emit()
-        elif kind == 'search_errors':
-            self._errors = data
+        elif kind == 'index_errors':
+            self._index_errors = data
         elif kind == 'timeline':
             self._timeline_name = data
+        elif kind == 'no_missing_media':
+            self._search_state = 'clear'
+            self._status = 'All source files are available in the ' + data + '.'
         elif kind == 'thumbnail':
             index, image, label = data
             self._rows[index] = dict(self._rows[index], thumbnail=image, previewLabel=label)
             self.rowsChanged.emit()
         elif kind == 'matched':
             matches, errors, stopped = data[:3]
-            verified = data[3] if len(data) > 3 else set()
+            directly_searched = data[3] if len(data) > 3 else set()
             self.matches = matches
             self.scan_complete = not stopped
             self._errors = '\n'.join(errors)
             for row in self._rows:
-                candidates = sorted(matches.get(filename(row['old']), []))
-                row['target'] = candidates[0] if len(candidates) == 1 and not stopped and (not errors or filename(row['old']) in verified) else ''
-                row['status'] = 'Search stopped' if stopped else 'Match' if row['target'] else 'Review source' if candidates and errors else 'Choose duplicate' if candidates else 'Not found'
-            self._status = f'{len(self._rows)} missing clips · {sum(bool(r["target"]) for r in self._rows)} matches · {len(errors)} search errors'
-            if errors:
-                self._status += '. Incomplete coverage: review sources before relinking.'
+                name = filename(row['old'])
+                candidates = matches.get(name, ())
+                row['candidateCount'] = len(candidates) if not stopped else 0
+                row['target'] = '' if stopped else select_source(row['old'], candidates, self._duplicate_policy)
+                if stopped:
+                    row['status'] = 'Search stopped'
+                elif row['target']:
+                    row['status'] = 'Closest path' if len(candidates) > 1 else 'Match'
+                elif candidates:
+                    row['status'] = 'Choose duplicate'
+                else:
+                    row['status'] = 'Coverage limited' if errors and name not in directly_searched else 'Not found'
+            if stopped:
+                self._search_state = 'stopped'
+            elif any(row['status'] == 'Coverage limited' for row in self._rows):
+                self._search_state = 'incomplete'
+            else:
+                self._search_state = 'complete'
+            self._status = ''
             self.rowsChanged.emit()
         elif kind == 'relinked':
             index, status = data
-            self._rows[index]['status'] = status
+            row = self._rows[index]
             if status == 'Relinked':
-                self._rows[index]['target'] = ''
+                row.update(status=status, relinkedPath=row['target'], target='', relinkError='')
+            else:
+                row.update(status='Relink failed', relinkError=status)
             self.rowsChanged.emit()
         elif kind == 'error':
             self._status = data
             self._phase = 'Error'
+            if self._search_state == 'searching':
+                self._search_state = 'failed'
+                self.mark_unfinished_search('Search failed')
         elif kind == 'finished':
+            refreshed_index = self._phase == 'Refreshing file index'
             self._busy = False
             if self.cancel.is_set():
                 self._phase = 'Stopped'
+                if self._status == 'Stopping after the current folder or clip.':
+                    self._status = 'Stopped. You can start another search or retry remaining matches.'
+                if self._search_state == 'searching':
+                    self._search_state = 'stopped'
+                    self.mark_unfinished_search('Search stopped')
             elif self._phase != 'Error':
-                self._phase = 'Complete'
+                self._phase = 'Search coverage limited' if self._search_state == 'incomplete' and self._phase == 'Loading previews' else 'Complete'
+            if refreshed_index:
+                self.rootsChanged.emit()
         self.changed.emit()
+
+    def mark_unfinished_search(self, status):
+        for row in self._rows:
+            row['status'] = status
+        self.rowsChanged.emit()
 
     def save(self):
         try:
@@ -649,14 +832,11 @@ class Controller(QObject):
             temporary = self.config.with_suffix('.tmp')
             temporary.write_text(json.dumps({'roots': [r['path'] for r in self._roots],
                 'scope': self._scope, 'method': self._method, 'worker_limit': self._max_workers,
+                'duplicate_policy': self._duplicate_policy,
                 'index_folder': self._index_folder, 'auto_index':self._auto_enabled}, indent=2), encoding='utf-8')
             temporary.replace(self.config)
         except OSError as error:
             self._status = 'Could not save locations: ' + str(error)
-        self._rows = []
-        self.matches = {}
-        self.scan_complete = False
-        self.rowsChanged.emit()
         self.rootsChanged.emit()
         self.changed.emit()
         self.sync_monitor()
@@ -689,7 +869,7 @@ class Controller(QObject):
 
     @Slot()
     def find(self):
-        if self._busy:
+        if self._busy or not self.bridge:
             return
         if not self._roots:
             self._status = 'Add at least one media location.'
@@ -697,19 +877,31 @@ class Controller(QObject):
             return
         self.scan_complete = False
         self._rows = []
+        self.matches = {}
         self.rowsChanged.emit()
         self._errors = ''
         roots = [r['path'] for r in self._roots]
         scope, method, workers, folder = self._scope, self._method, self._max_workers, self._index_folder
+        self._search_state = 'searching'
+        self._last_search_scope = scope
+        self._last_search_method = method
+        self._searched_locations = len(roots_for_search(roots))
+        self._timeline_name = ''
+        self._status = ''
+        duplicate_policy = self._duplicate_policy
         self._location_states = {}
+        self._index_location_states.clear()
+        self.rootsChanged.emit()
         def task(emit):
             emit('phase', ('Reading project', 0, 0))
             inventory = self.bridge.request('inventory', scope=scope, with_context=True)
             rows = inventory['rows'] if isinstance(inventory, dict) else inventory
             emit('timeline', inventory.get('timeline', '') if isinstance(inventory, dict) else '')
             emit('rows', rows)
+            if self.cancel.is_set():
+                return
             if not rows:
-                emit('status', 'No missing source files in the current project.')
+                emit('no_missing_media', 'searched timeline' if scope == 'timeline' else 'current project')
                 return
             names = {filename(r['old']) for r in rows}
             update = lambda root, data: emit('location', (root, data))
@@ -733,7 +925,8 @@ class Controller(QObject):
                 if self.cancel.is_set():
                     break
                 candidates = result[0].get(filename(row['old']), set())
-                image = file_thumbnail(next(iter(candidates)), self.cancel) if len(candidates) == 1 else ''
+                target = select_source(row['old'], candidates, duplicate_policy)
+                image = file_thumbnail(target, self.cancel) if target else ''
                 label = 'Found source preview'
                 if not image:
                     try:
@@ -750,16 +943,79 @@ class Controller(QObject):
     def showCandidates(self, index):
         if self._busy or not self.scan_complete or not 0 <= index < len(self._rows):
             return
-        paths = sorted(self.matches.get(filename(self._rows[index]['old']), []))
-        self.candidatesReady.emit(paths, index)
+        original = self._rows[index]['old']
+        paths = self.matches.get(filename(original), ())
+        if len(paths) > 1:
+            ranked = [path for _, path in rank_sources(original, paths)]
+            self.cancelCandidatePreviews()
+            self._candidate_model.sync([dict(path=path, folder=folder, thumbnail='', loading=True,
+                                             metadata='', mediaKind=candidate_media_kind(path))
+                                         for path, folder in zip(ranked, distinguishing_folders(ranked))])
+            self._candidate_preview_job = ranked
+            self.candidatesReady.emit(ranked, index)
+
+    @Slot()
+    def loadCandidatePreviews(self):
+        if self._candidate_preview_worker is not None or self._candidate_preview_job is None:
+            return
+        paths = self._candidate_preview_job
+        self._candidate_preview_job = None
+        cancel = self._candidate_preview_cancel = threading.Event()
+
+        def task(emit):
+            for index, path in enumerate(paths):
+                if cancel.is_set():
+                    break
+                metadata = candidate_metadata(path, cancel)
+                thumbnail = file_thumbnail(path, cancel)
+                if not cancel.is_set():
+                    emit('preview', (index, path, thumbnail, metadata))
+
+        worker = self._candidate_preview_worker = Worker(task)
+        worker.event.connect(self.receiveCandidatePreview)
+        worker.finished.connect(self.finishCandidatePreviews)
+        worker.start()
+
+    @Slot(str, object)
+    def receiveCandidatePreview(self, kind, data):
+        if kind != 'preview' or self._candidate_preview_cancel.is_set():
+            return
+        index, path, thumbnail, metadata = data
+        model = self._candidate_model
+        entry = model.data(model.index(index), model.entry_role)
+        if entry and entry['path'] == path:
+            model.set_entry(index, dict(entry, thumbnail=thumbnail, metadata=metadata, loading=False))
+
+    @Slot(str)
+    def copyPath(self, path):
+        if path:
+            QGuiApplication.clipboard().setText(path)
+
+    @Slot()
+    def finishCandidatePreviews(self):
+        self._candidate_preview_worker.deleteLater()
+        self._candidate_preview_worker = None
+        self.loadCandidatePreviews()
+
+    @Slot()
+    def cancelCandidatePreviews(self):
+        self._candidate_preview_job = None
+        if self._candidate_preview_cancel is not None:
+            self._candidate_preview_cancel.set()
+
+    def shutdownCandidatePreviews(self):
+        self.cancelCandidatePreviews()
+        if self._candidate_preview_worker is not None:
+            self._candidate_preview_worker.wait()
 
     @Slot(int, str)
     def chooseCandidate(self, index, path):
         if self._busy or not self.scan_complete or not 0 <= index < len(self._rows):
             return
         row = self._rows[index]
-        if path in self.matches.get(filename(row['old']), []):
-            row.update(target=path, status='Chosen')
+        paths = self.matches.get(filename(row['old']), ())
+        if len(paths) > 1 and path in paths:
+            row.update(target=path, status='Chosen', relinkError='')
             self.rowsChanged.emit()
             self.changed.emit()
             def task(emit):
@@ -774,6 +1030,8 @@ class Controller(QObject):
         if self._busy or not self.scan_complete:
             return
         selected = [(i, dict(r)) for i, r in enumerate(self._rows) if r['target']]
+        if not selected:
+            return
         def task(emit):
             success = failed = 0
             self.bridge.request('validate_scope')
@@ -789,7 +1047,10 @@ class Controller(QObject):
                     emit('relinked', (index, str(error)))
                     failed += 1
                 emit('phase', ('Relinking clips', done, len(selected)))
-            emit('status', f'{success} relinked · {failed} failed. Save the project in Resolve.')
+            status = f'{success} relinked · {failed} failed'
+            if self.cancel.is_set():
+                status += f' · {len(selected) - success - failed} not attempted'
+            emit('status', status + ('. Save the project in Resolve.' if success else '.'))
         self.start(task)
 
 
@@ -831,6 +1092,7 @@ def main():
             app.exit(0 if not warnings and report['rendered'] and report['window_icon'] else 2)
         QTimer.singleShot(700, finish_smoke)
     code = app.exec()
+    controller.shutdownCandidatePreviews()
     controller.shutdownUpdate()
     controller.shutdown_auto()
     controller.cancel.set()

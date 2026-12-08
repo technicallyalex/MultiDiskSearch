@@ -46,6 +46,36 @@ def filename(path):
     return ntpath.basename(path).casefold()
 
 
+def rank_sources(original, candidates):
+    """Rank exact filename matches by consecutive parent folders, nearest first."""
+    def parent_folders(path):
+        _, relative = ntpath.splitdrive(ntpath.normpath(path))
+        return [part.casefold() for part in ntpath.dirname(relative).split('\\') if part and part != '.']
+
+    original_folders = parent_folders(original)
+
+    def score(path):
+        count = 0
+        for old, new in zip(reversed(original_folders), reversed(parent_folders(path))):
+            if old != new:
+                break
+            count += 1
+        return count
+
+    ranked = sorted(((score(path), path) for path in candidates), key=lambda item: (-item[0], item[1]))
+    return ranked
+
+
+def select_source(original, candidates, duplicate_policy):
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    if duplicate_policy == 'closest' and candidates:
+        best, runner_up = rank_sources(original, candidates)[:2]
+        if best[0] > runner_up[0]:
+            return best[1]
+    return ''
+
+
 def scan(roots, names, cancel, progress=lambda _: None, counts=lambda done, total: None):
     """Search once for all wanted names; never follow directory junctions."""
     matches = {name: set() for name in names}

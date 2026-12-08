@@ -261,7 +261,7 @@ class FileIndex:
                 errors.append('Drive identity changed: ' + root + '. Refresh this location.')
                 continue
             # A cached snapshot cannot rule out new duplicates, regardless of its age.
-            errors.append('Cached snapshot: ' + root + '. Review sources or run a fresh direct search.')
+            errors.append('Cached snapshot: ' + root + '. Run a direct search to include files added since indexing.')
             ordered = sorted(names)
             for offset in range(0, len(ordered), 400):
                 chunk = ordered[offset:offset+400]
