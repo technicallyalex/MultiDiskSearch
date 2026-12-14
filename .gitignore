@@ -12,3 +12,5 @@ dist/
 *.pyc
 build/
 build-tools/
+archive/
+.impeccable/
