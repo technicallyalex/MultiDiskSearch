@@ -107,12 +107,12 @@ def format_bytes(value):
 
 
 def search_index_first(roots, names, cancel, *, index_folder, workers=0,
-                       update=lambda root, data: None, phase=lambda text: None):
+                       update=lambda root, data: None, phase=lambda text: None, readonly_index=False):
     """Fall back per filename, retaining conservative review for cached candidates."""
     phase('Searching file index')
     try:
         cached, notes, stopped = search(roots, names, cancel, workers=workers,
-            index_folder=index_folder, indexed=True, update=update)
+            index_folder=index_folder, indexed=True, update=update, readonly_index=readonly_index)
     except (OSError, ValueError, sqlite3.Error) as error:
         cached, notes, stopped = {name: set() for name in names}, [str(error)], cancel.is_set()
     if stopped or cancel.is_set():
@@ -191,12 +191,15 @@ def drive_identity(path):
 
 
 class FileIndex:
-    def __init__(self, folder):
+    def __init__(self, folder, *, readonly=False):
         self.folder = Path(folder)
         if str(self.folder).startswith(('\\\\', '//')):
             raise ValueError('Choose a local folder for the file index, not a network share.')
-        self.folder.mkdir(parents=True, exist_ok=True)
         self.path = self.folder / 'files.sqlite3'
+        if readonly:
+            self.db = sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
+            return
+        self.folder.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, timeout=10)
         self.db.execute('PRAGMA busy_timeout=10000')
         try:
@@ -314,11 +317,11 @@ def search(roots, names, cancel, **kwargs):
 
 
 def _search(roots, names, cancel, *, workers=0, update=lambda root, data: None,
-           index_folder=None, indexed=False, refresh=False, group=storage_keys):
+           index_folder=None, indexed=False, refresh=False, group=storage_keys, readonly_index=False):
     actual_roots = {canonical(root): os.path.abspath(root) for root in roots}
     roots = roots_for_search(roots)
     matches, errors = {n: set() for n in names}, []
-    catalog = FileIndex(index_folder) if index_folder else None
+    catalog = FileIndex(index_folder, readonly=readonly_index) if index_folder else None
     try:
         if indexed and not refresh:
             result = catalog.lookup(roots, names, cancel)

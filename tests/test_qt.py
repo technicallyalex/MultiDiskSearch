@@ -17,6 +17,53 @@ from search_engine import search, search_index_first
 
 
 class QuickTests(unittest.TestCase):
+    def mcp_tab(self, window):
+        tabs = window.findChild(QObject, 'settingsTabs')
+        for item in tabs.property('contentItem').childItems():
+            if item.objectName() == 'mcpTab':
+                return item
+            for child in item.childItems():
+                if child.objectName() == 'mcpTab':
+                    return child
+        self.fail('MCP tab unavailable')
+
+    def test_mcp_tab_fits_each_access_state(self):
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp, patch('mcp_access.installation', return_value='fixture'):
+            controller = Controller(None, Path(temp) / 'settings.json', monitor=False)
+            engine = QQmlApplicationEngine()
+            engine.rootContext().setContextProperty('backend', controller)
+            engine.load(QUrl.fromLocalFile(str(PROJECT_ROOT / 'Main.qml')))
+            window = engine.rootObjects()[0]
+            window.resize(1000, 620)
+            dialog = window.findChild(QObject, 'indexDialog')
+            QMetaObject.invokeMethod(dialog, 'open')
+            window.findChild(QObject, 'settingsTabs').setProperty('currentIndex', 1)
+            QTest.qWait(80)
+            button = self.mcp_tab(window)
+            choice = window.findChild(QObject, 'duplicateChoice')
+            workers = window.findChild(QObject, 'workerChoice')
+            self.assertFalse(choice.property('visible'))
+            self.assertFalse(workers.property('visible'))
+            width = button.property('width')
+            colors = set()
+            for state in ('Off', 'Read-only', 'Relinking allowed'):
+                controller.setMcpEnabled(state != 'Off')
+                if state == 'Relinking allowed':
+                    controller.setMcpBlocked(False)
+                QTest.qWait(60)
+                self.assertEqual(button.property('stateText'), state)
+                self.assertEqual(button.property('width'), width)
+                colors.add(button.property('dotColor').name())
+                self.assertTrue(button.property('visible'))
+                self.assertAlmostEqual(button.property('width'), button.property('implicitWidth'), delta=1)
+                self.assertLess(button.property('width'), dialog.property('width') / 3)
+            self.assertEqual(len(colors), 3)
+            window.close()
+            engine.deleteLater()
+            QTest.qWait(20)
+
     def test_candidate_thumbnails_update_their_rows_without_resetting_the_picker(self):
         app = QGuiApplication.instance() or QGuiApplication([])
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
@@ -99,13 +146,112 @@ class QuickTests(unittest.TestCase):
             indexed = window.findChild(QObject, 'indexedLocations')
             QMetaObject.invokeMethod(dialog, 'open')
             QTest.qWait(100)
+            tabs = window.findChild(QObject, 'settingsTabs')
+            self.assertTrue(indexed.property('visible'))
+            tabs.setProperty('currentIndex', 1)
+            QTest.qWait(50)
+            opener = window.findChild(QObject, 'standaloneButton')
+            panel = window.findChild(QObject, 'standaloneDialog')
+            self.assertTrue(opener.property('visible'))
+            QMetaObject.invokeMethod(opener, 'click')
+            QTest.qWait(80)
+            self.assertTrue(panel.property('visible'))
+            self.assertTrue(controller.standaloneEnabled)
+            mode = window.findChild(QObject, 'standaloneToggle')
+            with patch('standalone.default_path', return_value=Path(temp) / 'standalone-default.txt'):
+                self.assertTrue(mode.property('visible'))
+                QMetaObject.invokeMethod(mode, 'click')
+                self.assertFalse(Controller(None, controller.config).connected)
+                self.assertTrue(controller.connected)
+                QMetaObject.invokeMethod(mode, 'click')
+                self.assertTrue(Controller(None, controller.config).isStandalone)
+                QMetaObject.invokeMethod(panel, 'close')
+                self.assertTrue(dialog.property('visible'))
+            button = self.mcp_tab(window)
+            self.assertEqual(button.property('stateText'), 'Off')
+            panel = window.findChild(QObject, 'mcpSettings')
+            self.assertTrue(panel.property('visible'))
+            toggle = window.findChild(QObject, 'mcpToggle')
+            prompt = window.findChild(QObject, 'mcpPrompt').property('text')
+            for part in (controller.mcpCommand, 'stdio', 'Argument: mcp', 'identity', 'read-only'):
+                self.assertIn(part, prompt)
+            self.assertNotIn('--allow-apply', prompt)
+            copy = window.findChild(QObject, 'copyMcpPrompt')
+            with patch('qt_app.QGuiApplication') as gui:
+                gui.clipboard.return_value.text.return_value = prompt
+                QMetaObject.invokeMethod(copy, 'click')
+                gui.clipboard.return_value.setText.assert_called_once_with(prompt)
+                self.assertEqual(copy.property('text'), 'Copied')
+                gui.clipboard.return_value.text.return_value = ''
+                QMetaObject.invokeMethod(copy, 'click')
+                self.assertEqual(window.findChild(QObject, 'mcpPrompt').property('selectedText'), prompt)
+            self.assertTrue(toggle.property('visible'))
+            self.assertFalse(window.findChild(QObject, 'mcpBlockWrites').property('enabled'))
+            self.assertFalse(controller.mcpEnabled)
+            self.assertFalse(toggle.property('checked'))
+            QMetaObject.invokeMethod(toggle, 'click')
+            self.assertTrue(Controller(Mock(), controller.config).mcpEnabled)
+            self.assertEqual(button.property('stateText'), 'Read-only')
+            self.assertTrue(copy.property('visible'))
+            self.assertTrue(toggle.property('visible'))
+            block = window.findChild(QObject, 'mcpBlockWrites')
+            self.assertTrue(block.property('visible'))
+            self.assertTrue(block.property('checked'))
+            QMetaObject.invokeMethod(block, 'click')
+            self.assertTrue(controller.mcpBlocked)
+            cancel = window.findChild(QObject, 'cancelMcpWrites')
+            self.assertTrue(cancel.property('visible'))
+            QMetaObject.invokeMethod(cancel, 'click')
+            self.assertTrue(controller.mcpBlocked)
+            QMetaObject.invokeMethod(block, 'click')
+            QMetaObject.invokeMethod(window.findChild(QObject, 'confirmMcpWrites'), 'click')
+            self.assertFalse(block.property('checked'))
+            self.assertEqual(button.property('stateText'), 'Relinking allowed')
+            other = Controller(Mock(), controller.config)
+            self.assertFalse(other.mcpBlocked)
+            self.assertIn('--allow-apply',window.findChild(QObject, 'mcpPrompt').property('text'))
+            QMetaObject.invokeMethod(block, 'click')
+            other.save()
+            self.assertTrue(Controller(Mock(), controller.config).mcpBlocked)
+            QMetaObject.invokeMethod(block, 'click')
+            tabs.setProperty('currentIndex', 0)
+            self.assertFalse(block.property('visible'))
+            tabs.setProperty('currentIndex', 1)
+            self.assertFalse(cancel.property('visible'))
+            self.assertTrue(toggle.property('visible'))
+            QMetaObject.invokeMethod(toggle, 'click')
+            self.assertFalse(Controller(Mock(), controller.config).mcpEnabled)
+            self.assertEqual(button.property('stateText'), 'Off')
+            self.assertTrue(block.property('checked'))
+            self.assertFalse(block.property('enabled'))
+            good_settings = controller.config.read_bytes()
+            controller.config.write_text('{')
+            controller.refreshMcpAccess()
+            self.assertTrue(controller.mcpReadError)
+            self.assertEqual(button.property('stateText'), 'Settings unavailable')
+            self.assertFalse(toggle.property('enabled'))
+            controller.config.write_bytes(good_settings)
+            controller.refreshMcpAccess()
+            self.assertFalse(controller.mcpReadError)
+            self.assertTrue(toggle.property('enabled'))
+            self.assertTrue(dialog.property('visible'))
+            tabs.setProperty('currentIndex', 0)
+            QTest.qWait(50)
+            self.assertGreaterEqual(indexed.property('columns'), 3)
+            self.assertGreaterEqual(indexed.property('height'), 5 * indexed.property('cellHeight'))
             views = (locations, media, indexed)
             for view in views:
                 self.assertEqual(view.property('count'), 25)
-                view.setProperty('contentY', 700.0)
+                view.setProperty('contentY', min(700.0, view.property('contentHeight') - view.property('height')))
             QTest.qWait(50)
             positions = [view.property('contentY') for view in views]
             self.assertTrue(all(position > 0 for position in positions), positions)
+            tabs.setProperty('currentIndex', 1)
+            QTest.qWait(50)
+            self.assertFalse(indexed.property('visible'))
+            tabs.setProperty('currentIndex', 0)
+            QTest.qWait(50)
+            self.assertEqual(indexed.property('contentY'), positions[2])
             for i in range(12):
                 controller.receive('location', (f'e:\\footage\\{i}', dict(state='Searching', folders=i, files=i)))
                 controller.receive('thumbnail', (i, '', f'Preview {i}'))
@@ -142,6 +288,33 @@ class QuickTests(unittest.TestCase):
                     expected = 'https://github.com/technicallyalex/MultiDiskSearch/releases' + suffix if suffix else ''
                     self.assertEqual(controller.updateUrl, expected)
                     self.assertFalse(controller.updateChecking)
+
+    def test_update_waits_for_install_action_and_exposes_release_details(self):
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            controller = Controller(Mock(), Path(temp) / 'settings.json', monitor=False)
+            reply = Mock()
+            reply.error.return_value = QNetworkReply.NetworkError.NoError
+            reply.readAll.return_value = b'{"tag_name":"v9.0.0","draft":false,"prerelease":false,"body":"Fix offline relinking."}'
+            controller._update_reply = reply
+            asset = ('setup.exe', 'https://example.com/setup.exe', '0' * 64, 12 * 1024**2)
+            with patch('qt_app.installed_app', return_value=True), patch('qt_app.installer_asset', return_value=asset), patch('qt_app.Worker') as worker:
+                controller.finishUpdateCheck()
+                worker.assert_not_called()
+                self.assertEqual(controller.updateVersion, '9.0.0')
+                self.assertEqual(controller.updateNotes, 'Fix offline relinking.')
+                self.assertEqual(controller.updateSize, '12.0 MiB')
+                self.assertTrue(controller.updateCanInstall)
+                controller.installUpdate()
+                controller.installUpdate()
+                worker.return_value.start.assert_called_once()
+                controller.receiveUpdate('progress', 0.42)
+                self.assertEqual(controller.updateProgress, 0.42)
+                controller.cancelUpdateDownload()
+                controller.receiveUpdate('error', 'stopped')
+                controller.finishUpdateDownload()
+                self.assertEqual(controller.updateStatus, 'Update download canceled.')
+                self.assertFalse(controller.updateChecking)
 
     def test_legacy_worker_settings_default_to_auto_and_new_overrides_persist(self):
         app = QGuiApplication.instance() or QGuiApplication([])
@@ -340,8 +513,8 @@ class QuickTests(unittest.TestCase):
             def request(command, **kwargs):
                 if command == 'inventory':
                     return [dict(key='0', name='Clip', old='X:/missing/clip.mov', target='', status='Searching', thumbnail='', previewLabel='No preview available')]
-                if command == 'relink':
-                    return True
+                if command == 'relink_batch':
+                    return dict.fromkeys(item['key'] for item in kwargs['items'])
                 return ''
             bridge.request.side_effect = request
             controller = Controller(bridge, Path(temp) / 'settings.json')
@@ -368,6 +541,76 @@ class QuickTests(unittest.TestCase):
             self.assertEqual(controller.rows[0]['relinkedPath'], path)
             self.assertEqual((controller.readyCount, controller.unresolvedCount, controller.relinkedCount), (0, 0, 1))
             self.assertEqual((controller.completed, controller.total), (1, 1))
+
+    def test_relink_groups_by_destination_and_stops_between_batches(self):
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            bridge = Mock()
+            controller = Controller(bridge, Path(temp) / 'settings.json')
+            rows = [dict(key=str(i), name=f'clip{i}.mov', old=f'X:/clip{i}.mov',
+                         target=f'Z:/Card{folder}/clip{i}.mov', status='Match', thumbnail='', previewLabel='')
+                    for i, folder in enumerate((1, 2, 1, 1))]
+            controller.receive('rows', rows)
+            controller.scan_complete = True
+
+            def request(command, **kwargs):
+                if command == 'validate_scope':
+                    return True
+                keys = [item['key'] for item in kwargs['items']]
+                self.assertEqual(keys, ['0', '2'])
+                controller.cancel.set()
+                return {'0': None, '2': 'Could not verify'}
+
+            bridge.request.side_effect = request
+            with patch('qt_app.RELINK_BATCH_SIZE', 2), patch.object(controller, 'start') as start:
+                controller.relink()
+                start.call_args.args[0](controller.receive)
+            self.assertEqual(bridge.request.call_count, 2)
+            self.assertEqual([row['status'] for row in controller.rows],
+                             ['Relinked', 'Match', 'Relink failed', 'Match'])
+            self.assertEqual((controller.completed, controller.total), (2, 4))
+            self.assertIn('2 not attempted', controller.status)
+
+    def test_relink_confirmation_requires_every_clip_and_waits_for_work_to_finish(self):
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:
+            controller = Controller(Mock(), Path(temp) / 'settings.json')
+            rows = [dict(key=str(i), name=f'clip{i}.mov', old=f'X:/clip{i}.mov',
+                         target='', status='Searching', thumbnail='', previewLabel='')
+                    for i in range(3)]
+            controller.receive('rows', rows)
+            controller.receive('matched', ({'clip0.mov': {'Z:/clip0.mov'},
+                                             'clip1.mov': {'Z:/clip1.mov'}}, [], False))
+            engine = QQmlApplicationEngine()
+            engine.rootContext().setContextProperty('backend', controller)
+            engine.load(QUrl.fromLocalFile(str(PROJECT_ROOT / 'Main.qml')))
+            self.assertTrue(engine.rootObjects())
+            root = engine.rootObjects()[0]
+            confirmation = root.findChild(QObject, 'relinkConfirmation')
+            close = root.findChild(QObject, 'closeAfterRelink')
+            self.assertIsNotNone(confirmation)
+            self.assertFalse(confirmation.property('visible'))
+
+            controller.receive('relinked', (0, 'Relinked'))
+            controller.receive('relinked', (1, 'Resolve did not confirm the target.'))
+            self.assertFalse(confirmation.property('visible'))
+            controller.receive('relinked', (1, 'Relinked'))
+            self.assertFalse(confirmation.property('visible'))  # One clip is still missing.
+
+            controller._rows[2].update(target='Z:/clip2.mov', status='Match')
+            controller._busy = True
+            controller.changed.emit()
+            controller.receive('relinked', (2, 'Relinked'))
+            self.assertFalse(confirmation.property('visible'))
+            controller.receive('finished', None)
+            self.assertTrue(confirmation.property('visible'))
+            self.assertFalse(root.findChild(QObject, 'coverageStatus').property('visible'))
+            self.assertEqual(close.property('text'), 'Close MultiDiskSearch')
+            self.assertTrue(QMetaObject.invokeMethod(close, 'clicked'))
+            self.assertFalse(root.property('visible'))
+            engine.deleteLater()
+            app.processEvents()
 
     def test_qml_loads_and_renders_with_locations_and_media(self):
         QQuickStyle.setStyle('Basic')

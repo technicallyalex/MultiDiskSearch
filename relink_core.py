@@ -25,6 +25,15 @@ def protected_location(path):
     return any(part.casefold() in EXCLUDED_DIRS for part in ntpath.normpath(path).split(ntpath.sep))
 
 
+def location_kind(path):
+    """Identify volume and UNC share roots without accessing the location."""
+    normalized = ntpath.normpath(path)
+    drive, relative = ntpath.splitdrive(normalized)
+    if drive and ntpath.isabs(normalized) and relative in ('', '\\'):
+        return 'disk'
+    return 'folder'
+
+
 def location_name(path):
     """Use Windows volume labels for disks and leaf names for folders."""
     normalized = ntpath.normpath(path)
@@ -44,6 +53,13 @@ def location_name(path):
 
 def filename(path):
     return ntpath.basename(path).casefold()
+
+
+RELINK_BATCH_SIZE = 32
+
+
+def relink_destination(target):
+    return os.path.normcase(os.path.abspath(os.path.dirname(target)))
 
 
 def rank_sources(original, candidates):

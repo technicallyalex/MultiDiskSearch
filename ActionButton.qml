@@ -14,8 +14,8 @@ Button {
     }
     background: Rectangle {
         radius: Theme.radius
-        color: !control.enabled ? "#272a2f" : control.accent ? (control.hovered ? "#547ed0" : "#3e64ad") : (control.hovered ? "#454c56" : "#343a42")
+        color: !control.enabled ? "#272a2f" : control.accent ? (control.hovered ? "#345998" : "#3e64ad") : (control.hovered ? "#454c56" : "#343a42")
         border.width: control.visualFocus ? 2 : 1
-        border.color: control.visualFocus ? Theme.accent : Theme.border
+        border.color: control.visualFocus ? Theme.accent : control.accent && control.hovered ? "#789cde" : Theme.border
     }
 }

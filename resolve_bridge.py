@@ -5,7 +5,7 @@ import secrets
 import socket
 import subprocess
 from pathlib import Path
-from relink_core import collect, filename
+from relink_core import collect, filename, relink_destination
 
 
 def valid_auth(payload, expected):
@@ -17,7 +17,8 @@ def valid_auth(payload, expected):
 
 
 class Session:
-    def __init__(self, resolve):
+    def __init__(self, resolve, *, before_write=None):
+        self.before_write = before_write
         self.resolve = resolve
         self.project = None
         self.clips = {}
@@ -42,6 +43,73 @@ class Session:
         signature = (timeline.GetUniqueId(), tuple(sorted((key, value.GetClipProperty('File Path'))
                      for key, value in sources.items())))
         return timeline, sources, signature
+
+    def validate_timeline(self, project):
+        if self.timeline_snapshot and self.timeline_sources(project)[2] != self.timeline_snapshot:
+            raise RuntimeError('Timeline or its sources changed. Find missing media again.')
+
+    def relink_batch(self, project, items):
+        self.validate_timeline(project)
+        folders = {relink_destination(item['target']) for item in items}
+        if len(folders) != 1:
+            raise ValueError('Relink batch must use a single destination folder.')
+
+        outcomes = {}
+        ready = []
+        for item in items:
+            key, target = item['key'], item['target']
+            clip, original = self.clips[key]
+            if filename(target) != filename(original) or not os.path.isfile(target):
+                outcomes[key] = 'Matching source is no longer available.'
+            else:
+                try:
+                    if clip.GetClipProperty('File Path') != original:
+                        outcomes[key] = 'Source changed. Search again.'
+                    else:
+                        ready.append((key, target, clip, original))
+                except Exception as error:
+                    outcomes[key] = str(error) or 'Resolve could not read the clip path.'
+        if not ready:
+            return outcomes
+
+        media_pool = project.GetMediaPool()
+        folder = os.path.dirname(ready[0][1])
+
+        def relink(clips):
+            if self.before_write:
+                try:
+                    self.before_write()
+                except (ValueError, OSError, RuntimeError) as error:
+                    return str(error)
+            try:
+                media_pool.RelinkClips(clips, folder)
+            except Exception as error:
+                # Resolve may have applied some changes before reporting an error.
+                return str(error)
+            return ''
+
+        batch_error = relink([clip for _, _, clip, _ in ready])
+        verified_paths = {}
+        for key, target, clip, original in ready:
+            error = batch_error
+            try:
+                actual = clip.GetClipProperty('File Path')
+                if len(ready) > 1 and actual == original and os.path.isfile(target):
+                    error = relink([clip])
+                    actual = clip.GetClipProperty('File Path')
+            except Exception as path_error:
+                outcomes[key] = str(path_error) or 'Resolve could not verify the clip path.'
+                continue
+            if actual and os.path.normcase(os.path.abspath(actual)) == os.path.normcase(os.path.abspath(target)):
+                outcomes[key] = None
+                if self.timeline_snapshot:
+                    verified_paths[clip.GetUniqueId()] = actual
+            else:
+                outcomes[key] = error or 'Resolve did not confirm the target.'
+        if verified_paths:
+            identity, sources = self.timeline_snapshot
+            self.timeline_snapshot = (identity, tuple((key, verified_paths.get(key, path)) for key, path in sources))
+        return outcomes
 
     def request(self, message):
         command = message['command']
@@ -74,8 +142,14 @@ class Session:
         if not self.project or current.GetUniqueId() != self.project.GetUniqueId():
             raise RuntimeError('Project changed. Find missing media again.')
         if command == 'validate_scope':
-            if self.timeline_snapshot and self.timeline_sources(current)[2] != self.timeline_snapshot:
-                raise RuntimeError('Timeline or its sources changed. Find missing media again.')
+            self.validate_timeline(current)
+            return True
+        if command == 'relink_batch':
+            return self.relink_batch(current, message['items'])
+        if command == 'relink':
+            error = self.relink_batch(current, [message])[message['key']]
+            if error:
+                raise RuntimeError(error)
             return True
         clip, original = self.clips[message['key']]
         if command == 'thumbnail':
@@ -88,24 +162,6 @@ class Session:
             except Exception:
                 pass
             return ''
-        if command == 'relink':
-            if self.timeline_snapshot and self.timeline_sources(current)[2] != self.timeline_snapshot:
-                raise RuntimeError('Timeline or its sources changed. Find missing media again.')
-            target = message['target']
-            if filename(target) != filename(original) or not os.path.isfile(target):
-                raise RuntimeError('Matching source is no longer available.')
-            if clip.GetClipProperty('File Path') != original:
-                raise RuntimeError('Source changed. Search again.')
-            ok = current.GetMediaPool().RelinkClips([clip], os.path.dirname(target))
-            actual = clip.GetClipProperty('File Path')
-            if not ok or os.path.normcase(os.path.abspath(actual)) != os.path.normcase(os.path.abspath(target)):
-                raise RuntimeError('Resolve did not confirm the target.')
-            if self.timeline_snapshot:
-                # Relinking our own source legitimately changes its path in the snapshot.
-                identity, sources = self.timeline_snapshot
-                uid = clip.GetUniqueId()
-                self.timeline_snapshot = (identity, tuple((key, actual if key == uid else path) for key, path in sources))
-            return True
         raise ValueError('Unknown command')
 
 

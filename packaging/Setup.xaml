@@ -1,0 +1,323 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MultiDiskSearch Setup" SizeToContent="WidthAndHeight"
+        WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize"
+        Background="#191B1E" Foreground="#E4E7EB" FontFamily="Segoe UI" FontSize="14">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#343A42"/>
+            <Setter Property="Foreground" Value="#F1F4FA"/>
+            <Setter Property="BorderBrush" Value="#454C56"/>
+            <Setter Property="Padding" Value="18,10"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="MinWidth" Value="94"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="surface" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="surface" Property="BorderBrush" Value="#86AAFF"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="surface" Property="BorderBrush" Value="#B7CEFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="surface" Property="Opacity" Value="0.75"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Border" x:Key="Option">
+            <Setter Property="Margin" Value="0,18,0,0"/>
+            <Setter Property="Padding" Value="14,12"/>
+            <Setter Property="Background" Value="#1C1F23"/>
+            <Setter Property="BorderBrush" Value="#414956"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#F1F4FA"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="OptionSwitch" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+            <Setter Property="FocusVisualStyle">
+                <Setter.Value>
+                    <Style TargetType="Control">
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Control">
+                                    <Border BorderBrush="#B7CEFF" BorderThickness="0,0,0,1"
+                                            Width="24" Height="1" Margin="49,0,0,3"
+                                            HorizontalAlignment="Left" VerticalAlignment="Bottom"/>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Background="Transparent" MinHeight="28">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="36" Height="20" VerticalAlignment="Center" Margin="3,0,10,0">
+                                <Border x:Name="Track" CornerRadius="10" Background="#454C56"/>
+                                <Ellipse x:Name="Thumb" Width="14" Height="14" Fill="#E4E7EB"
+                                         HorizontalAlignment="Left" Margin="3,0" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#456FC7"/>
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Subtitle">
+            <Setter Property="Margin" Value="0,12,0,4"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Detail">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="#C2C9D3"/>
+        </Style>
+        <DataTemplate x:Key="SetupProblem">
+            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+                <StackPanel Width="610" Background="#23262B">
+                    <StackPanel Margin="24,20,24,16">
+                        <TextBlock Name="ProblemHeading" TextWrapping="Wrap" FontSize="22" FontWeight="SemiBold"/>
+                        <TextBlock Name="ProblemAdvice" TextWrapping="Wrap" Foreground="#C2C9D3" Margin="0,8,0,12"/>
+                        <TextBox Name="ProblemDetails" IsReadOnly="True" TextWrapping="Wrap" Padding="10"
+                                 Background="#191B1E" Foreground="#DEE4ED" BorderBrush="#454C56"
+                                 VerticalScrollBarVisibility="Auto" MaxHeight="220" AutomationProperties.Name="Setup diagnostics"/>
+                    </StackPanel>
+                    <DockPanel Background="#191B1E" LastChildFill="True">
+                        <Button Name="ProblemBack" DockPanel.Dock="Right" Content="_Back to setup"
+                                IsDefault="True" IsCancel="True" Background="#3E64AD" Margin="8,14,24,14"/>
+                        <Button Name="ProblemReload" DockPanel.Dock="Right" Content="_Refresh setup" Margin="8,14,0,14"/>
+                        <StackPanel Orientation="Horizontal" Margin="24,14,0,14">
+                            <Button Name="ProblemOpen" Content="Open _folder" Padding="12,9" Margin="0,0,8,0"/>
+                            <Button Name="ProblemCopy" Content="_Copy details" Padding="12,9"/>
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+            </Viewbox>
+        </DataTemplate>
+        <DataTemplate x:Key="BlockerDialog">
+            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+                <StackPanel Width="610" Background="#23262B">
+                    <StackPanel Margin="24,20,24,12">
+                        <TextBlock Text="Close running apps to continue" FontSize="22" FontWeight="SemiBold"/>
+                        <TextBlock Text="Setup continues automatically when all listed apps close."
+                                   Margin="0,7,0,0" Foreground="#C2C9D3"/>
+                    </StackPanel>
+                    <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl Name="Processes" Margin="24,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#191B1E" CornerRadius="6" Margin="0,0,0,10" Padding="14">
+                                        <DockPanel>
+                                            <Image Source="{Binding Icon}" Width="36" Height="36" VerticalAlignment="Top"
+                                                   Margin="0,2,14,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                <Button Name="CloseApp" Content="Close" MinWidth="86" Padding="12,7"
+                                                        IsEnabled="{Binding CanClose}" AutomationProperties.Name="{Binding CloseLabel}"/>
+                                                <Button Name="CancelEnd" Content="Cancel" MinWidth="86" Padding="12,7"
+                                                        Margin="0,6,0,0" Visibility="Collapsed"/>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Pid}" Foreground="#ADB6C3"/>
+                                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="16"/>
+                                                </DockPanel>
+                                                <TextBox Text="{Binding Path, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                                                         Background="Transparent" Foreground="#B6C0CE" BorderThickness="0"
+                                                         Padding="0" Margin="-2,4,0,0" FontSize="13"/>
+                                                <TextBlock Text="{Binding Launcher}" Foreground="#B6C0CE" TextWrapping="Wrap" FontSize="13">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Launcher}" Value="">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Name="ActionHint" Text="{Binding Instruction}" Foreground="#B7CEFF" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <DockPanel Background="#191B1E" LastChildFill="True">
+                        <Button IsCancel="True" DockPanel.Dock="Right" Content="_Back" Margin="0,14,24,14"/>
+                        <TextBlock Name="Status" Foreground="#C2C9D3" VerticalAlignment="Center" Margin="24,0,8,0"/>
+                    </DockPanel>
+                </StackPanel>
+            </Viewbox>
+        </DataTemplate>
+    </Window.Resources>
+    <Viewbox Name="Fit" Stretch="Uniform" StretchDirection="DownOnly">
+      <StackPanel Width="650" Background="#191B1E">
+        <DockPanel Margin="28,21">
+            <TextBlock Name="Version" DockPanel.Dock="Right" Foreground="#ADB6C3" VerticalAlignment="Center"/>
+            <Image Name="Logo" Width="260" Height="32" HorizontalAlignment="Left"
+                   RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="MultiDiskSearch"/>
+        </DockPanel>
+        <Border Background="#23262B" BorderBrush="#343A42" BorderThickness="0,1" Padding="28,22">
+          <StackPanel>
+            <Grid>
+                <StackPanel Name="HomePage">
+                    <TextBlock Name="Heading" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Name="Message" Foreground="#C2C9D3" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                    <StackPanel Name="Location" Margin="0,20,0,0">
+                        <TextBlock Text="Installation folder" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <DockPanel>
+                            <Button Name="Browse" DockPanel.Dock="Right" Margin="8,0,0,0" Content="_Browse…"/>
+                            <Border CornerRadius="6" BorderBrush="#3C424A" BorderThickness="1" Background="#191B1E" Padding="10,9">
+                                <TextBox Name="Folder" IsReadOnly="True" Foreground="#E4E7EB" Background="Transparent"
+                                         BorderThickness="0" TextWrapping="Wrap" VerticalContentAlignment="Center" AutomationProperties.Name="Installation folder"/>
+                            </Border>
+                        </DockPanel>
+                        <DockPanel Margin="0,22,0,10">
+                            <TextBlock Text="Installation options" FontWeight="SemiBold"/>
+                            <TextBlock HorizontalAlignment="Right" Foreground="#ADB6C3" Text="Resolve workflow integration always included"/>
+                        </DockPanel>
+                        <Button Name="StandaloneButton" Padding="15,11" Margin="0,3,0,5" Background="#2C3036" HorizontalContentAlignment="Stretch">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0" Foreground="#ABC5FF" FontSize="23" Text="›"/>
+                                <TextBlock Name="StandaloneSummary" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#ABC5FF" FontWeight="SemiBold"/>
+                                <StackPanel>
+                                    <TextBlock Text="Standalone mode" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Relink missing footage across multiple Resolve projects" Foreground="#BFC7D3" FontSize="13" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Button>
+                        <Button Name="McpButton" Padding="15,11" Margin="0,3,0,5" Background="#2C3036" HorizontalContentAlignment="Stretch">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0" Foreground="#ABC5FF" FontSize="23" Text="›"/>
+                                <TextBlock Name="McpSummary" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#ABC5FF" FontWeight="SemiBold"/>
+                                <StackPanel>
+                                    <TextBlock Text="MCP server" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Connect an AI assistant to MultiDiskSearch" Foreground="#BFC7D3" FontSize="13" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel Name="RemovalChoices" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource Subtitle}" Text="Current Windows account"/>
+                        <TextBlock Style="{StaticResource Detail}" Text="Keep both items for a future installation, or select what to delete permanently. Your projects and footage stay in place."/>
+                        <Border Style="{StaticResource Option}">
+                            <StackPanel>
+                                <CheckBox Name="DeleteSettings" Content="Delete _settings, saved search locations and startup log"/>
+                                <TextBlock Name="SettingsPath" Style="{StaticResource Detail}" Margin="21,4,0,0"/>
+                                <CheckBox Name="DeleteIndex" Margin="0,17,0,0" Content="Delete the file _index"/>
+                                <TextBlock Name="IndexPath" Style="{StaticResource Detail}" Margin="21,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Name="CleanupSummary" Style="{StaticResource Detail}" Margin="0,13,0,0"/>
+                    </StackPanel>
+                    <StackPanel Name="Progress" Visibility="Collapsed" Margin="0,18,0,0">
+                        <DockPanel>
+                            <TextBlock Name="StepCount" DockPanel.Dock="Right" Foreground="#ABC5FF"/>
+                            <TextBlock Name="StepTitle" FontWeight="SemiBold"/>
+                        </DockPanel>
+                        <ProgressBar Name="StepsComplete" Height="6" Margin="0,10,0,0"
+                                     Background="#343A42" BorderThickness="0" Foreground="#86AAFF"/>
+                        <Border Style="{StaticResource Option}">
+                            <StackPanel Name="Steps"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Name="Notice" Margin="0,16,0,0" Foreground="#EDC485" TextWrapping="Wrap" Visibility="Collapsed"/>
+                </StackPanel>
+                <Grid Name="StandalonePage" Visibility="Collapsed">
+                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock FontSize="23" FontWeight="SemiBold" Margin="0,0,0,12" Text="Standalone mode"/>
+                        <TextBlock TextWrapping="Wrap" LineHeight="20" Text="__STANDALONE_SUMMARY__"/>
+                        <!-- STANDALONE_DETAILS -->
+                    </StackPanel>
+                    <Border Grid.Row="1" Style="{StaticResource Option}">
+                        <StackPanel>
+                            <CheckBox Name="Standalone" Style="{StaticResource OptionSwitch}" IsChecked="True" Content="Enable _standalone mode"/>
+                            <CheckBox Name="StartMenu" Style="{StaticResource OptionSwitch}" Margin="0,12,0,0" Content="Add MultiDiskSearch to the Start _menu for all users"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+                <Grid Name="McpPage" Visibility="Collapsed">
+                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock FontSize="23" FontWeight="SemiBold" Margin="0,0,0,12" Text="MCP server"/>
+                        <TextBlock TextWrapping="Wrap" LineHeight="20"
+                            Text="Connect your AI assistant to MultiDiskSearch. Ask it to find missing clips before a render, search your saved drives and indexes, or compare files with the same name."/>
+                        <TextBlock Style="{StaticResource Subtitle}" Text="Connect your agent"/>
+                        <TextBlock Style="{StaticResource Detail}" Text="After installation, open Settings → MCP Access to enable the server. Copy the setup prompt into your agent. You can then search without opening MultiDiskSearch."/>
+                        <TextBlock Style="{StaticResource Subtitle}" Text="Privacy"/>
+                        <TextBlock Style="{StaticResource Detail}" Text="The server runs locally without opening a network port. Your agent can see project, timeline and clip names, file paths and storage locations. It may share these with its AI provider. Check the provider’s retention policy before connecting."/>
+                        <TextBlock Style="{StaticResource Subtitle}" Text="Project permissions"/>
+                        <TextBlock Style="{StaticResource Detail}" Text="Block project changes is on by default. Agents can search and compare matches. To allow relinking, turn off protection and connect with write access."/>
+                    </StackPanel>
+                    <Border Grid.Row="1" Style="{StaticResource Option}">
+                        <CheckBox Name="Mcp" Style="{StaticResource OptionSwitch}" IsChecked="False" Content="Install _MCP server (optional)"/>
+                    </Border>
+                </Grid>
+                <StackPanel Name="ResultsPage" Visibility="Collapsed">
+                    <TextBlock Name="ResultHeading" FontSize="23" FontWeight="SemiBold"/>
+                    <TextBlock Name="ResultFolder" Style="{StaticResource Detail}" Margin="0,6,0,0"/>
+                    <Border Style="{StaticResource Option}">
+                        <StackPanel>
+                            <TextBlock Text="DaVinci Resolve Studio" FontWeight="SemiBold" FontSize="15"/>
+                            <TextBlock Style="{StaticResource Detail}" Margin="0,5,0,5"
+                                       Text="Restart Resolve if it’s running, then open a project."/>
+                            <TextBlock Text="Workspace → Workflow Integrations → MultiDiskSearch" Foreground="#ABC5FF" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Name="McpResult" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource Subtitle}" Text="MCP server"/>
+                        <TextBlock Style="{StaticResource Detail}" Text="Open Settings → MCP Access in MultiDiskSearch to connect your agent."/>
+                    </StackPanel>
+                    <TextBlock Name="LaunchError" Visibility="Collapsed" TextWrapping="Wrap" Foreground="#EDC485" Margin="0,12,0,0"/>
+                </StackPanel>
+            </Grid>
+            <StackPanel Name="Activity" Visibility="Collapsed" Margin="0,14,0,0">
+                <DockPanel>
+                    <Button Name="ToggleActivity" Padding="12,6" Content="Show _file activity" DockPanel.Dock="Left"/>
+                    <TextBlock Name="ActivityCount" Foreground="#ADB6C3" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBox Name="ActivityLog" Visibility="Collapsed" IsReadOnly="True" Height="142" Margin="0,9,0,0"
+                         Background="#191B1E" Foreground="#E4E7EB" BorderBrush="#414956" Padding="8"
+                         FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"
+                         AutomationProperties.Name="File activity"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+        <DockPanel Name="Footer" Margin="28,15">
+            <Button Name="Cancel" Content="_Cancel" DockPanel.Dock="Left"/>
+            <Button Name="Uninstall" Content="_Uninstall…" DockPanel.Dock="Left" Margin="8,0,0,0" Visibility="Collapsed"/>
+            <Button Name="Launch" Content="_Launch MultiDiskSearch" DockPanel.Dock="Left" Visibility="Collapsed"/>
+            <Button Name="Primary" HorizontalAlignment="Right" Background="#3E64AD" BorderBrush="#547ED0" IsDefault="True"/>
+        </DockPanel>
+      </StackPanel>
+    </Viewbox>
+</Window>

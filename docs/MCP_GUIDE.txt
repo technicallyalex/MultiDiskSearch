@@ -1,0 +1,35 @@
+Optional command line and MCP access
+Run MultiDiskSearchCLI.exe identity, inventory or search from the installation
+folder. Use --input <JSON file> to supply arguments, for example
+{"scope":"timeline","method":"index_first"} for search. The default settings
+file and saved search locations are the same as the desktop app.
+
+Open Settings > MCP Access and turn on access. It defaults to Off.
+Turning it off blocks new tool calls, including calls on existing connections.
+Requests already in progress can finish. The command line works independently.
+Choose Copy prompt and paste it into your agent. For manual setup, use the
+command path shown in the prompt. In your agent's MCP settings,
+configure MultiDiskSearchCLI.exe with argument mcp and the
+stdio transport. Reconnect the agent and call identity to verify the host.
+Run the server directly on the host where Resolve is open.
+For an existing trusted SSH connection, start the same executable through SSH
+without allocating a terminal. The server does not listen on a network port.
+
+Block project changes defaults to On, including after you turn MCP access
+off and back on. Agents can identify the active project, list missing clips
+and search for matches. They cannot relink through this MCP server while
+protection is on, even with --allow-apply. A call already inside Resolve can
+finish. Previous changes remain. Direct CLI commands, the desktop app and
+other tools are independent. MCP always uses the app settings.
+
+With read-only access, the agent can prepare a list of proposed source paths
+and flag duplicates. Run the search in MultiDiskSearch, compare its results
+with the agent's findings, and review or select the sources. Select Relink
+matches in the app when you are ready to apply them.
+
+To permit relinking, turn off Block project changes and connect with
+mcp --allow-apply. Ask the agent to check identity and its apply_enabled
+field. Reconnect if the client caches its tool list. Review the search result, then provide its
+scope, method and plan_id, an explicit selections object mapping clip keys to
+exact candidate paths, and confirm=true. Apply checks for stale plans, and reports
+each verified relink.

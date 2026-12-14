@@ -1,3 +1,12 @@
+# MultiDiskSearch 2.0.0
+
+- **Relink multiple projects.** Standalone mode searches saved locations for missing media across a queue of projects, then lets you review matches before applying and saving them.
+- **Batch relinks by destination folder.** Clips going to the same folder are passed to Resolve together. MultiDiskSearch still verifies each clip’s new path.
+- **Find and review footage with an agent, if you opt in.** Install and enable the local MCP server to let an agent inspect missing media, search saved locations, and compare duplicates. Agents start read-only. Relinking requires explicit permission, selected source paths, and a current search plan. The Resolve integration and standalone relinking work with MCP left out of Setup.
+- **Review updates before installing.** The Software update panel shows available versions, release notes, and download progress. Setup includes maintenance and uninstall, preserves user data by default, and shows diagnostics when installation is blocked.
+
+Requires 64-bit Windows 10 or 11 and DaVinci Resolve Studio 21.2. Enable local external scripting for Standalone mode. On 1.1.0 through 1.1.2, use **Settings → Check for updates**. On 1.0.0 or 1.0.1, run the Windows installer directly.
+
 # MultiDiskSearch 1.1.2
 
 ### See what’s ready to relink

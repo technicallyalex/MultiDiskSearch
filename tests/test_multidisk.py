@@ -5,7 +5,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 from unittest.mock import Mock, patch
 
-from relink_core import scan, filename, collect, protected_location, location_name
+from relink_core import scan, filename, collect, protected_location, location_kind, location_name
 from resolve_bridge import Session, valid_auth, frontend_command
 
 
@@ -55,6 +55,10 @@ class SearchTests(unittest.TestCase):
             self.assertFalse(found['clip.mov'])
 
     def test_location_names_and_protected_paths(self):
+        for path in ('Z:/', 'D:\\', '//server/share', '//server/share/'):
+            self.assertEqual(location_kind(path), 'disk', path)
+        for path in ('D:/Footage', '//server/share/Footage', 'D:relative'):
+            self.assertEqual(location_kind(path), 'folder', path)
         self.assertEqual(location_name('Z:/Media/Camera A/'), 'Camera A')
         self.assertTrue(protected_location('Z:/SYSTEM VOLUME INFORMATION/private'))
         self.assertFalse(protected_location('Z:/My Windows footage'))
@@ -106,6 +110,45 @@ class SearchTests(unittest.TestCase):
             app.clips = {'1': (clip, 'X:/missing/clip.mov')}
             self.assertTrue(app.request({'command': 'relink', 'key': '1', 'target': target}))
             app.project.GetMediaPool.return_value.RelinkClips.assert_called_once_with([clip], temp)
+
+    def test_batch_verifies_partial_results_and_retries_only_unchanged_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            paths = [str(Path(temp) / f'clip{i}.mov') for i in range(4)]
+            for path in paths[:3]:
+                Path(path).touch()
+            originals = [f'X:/missing/clip{i}.mov' for i in range(4)]
+            actual = originals.copy()
+            app = Session(Mock())
+            app.project = app.resolve.GetProjectManager.return_value.GetCurrentProject.return_value
+            clips = [Mock() for _ in paths]
+            for i, clip in enumerate(clips):
+                clip.GetUniqueId.return_value = str(i)
+                clip.GetClipProperty.side_effect = lambda _, i=i: actual[i]
+            app.clips = {str(i): (clip, originals[i]) for i, clip in enumerate(clips)}
+            app.timeline_snapshot = ('timeline', tuple((str(i), path) for i, path in enumerate(originals)))
+            app.timeline_sources = Mock(return_value=(None, {}, app.timeline_snapshot))
+            native = app.project.GetMediaPool.return_value.RelinkClips
+
+            def relink(items, folder):
+                if len(items) > 1:
+                    actual[0] = paths[0]
+                    actual[2] = 'Y:/other/clip2.mov'
+                    return False
+                actual[1] = paths[1]
+                return True
+
+            native.side_effect = relink
+            outcome = app.request({'command': 'relink_batch', 'items': [
+                {'key': str(i), 'target': target} for i, target in enumerate(paths)
+            ]})
+            self.assertEqual(outcome, {'0': None, '1': None, '2': 'Resolve did not confirm the target.',
+                                       '3': 'Matching source is no longer available.'})
+            self.assertEqual([(args[0], args[1]) for args, _ in native.call_args_list],
+                             [(clips[:3], temp), ([clips[1]], temp)])
+            self.assertEqual(dict(app.timeline_snapshot[1])['0'], paths[0])
+            self.assertEqual(dict(app.timeline_snapshot[1])['1'], paths[1])
+            self.assertEqual(dict(app.timeline_snapshot[1])['2'], originals[2])
+            app.timeline_sources.assert_called_once_with(app.project)
 
     def test_progress_has_real_folder_total(self):
         with tempfile.TemporaryDirectory(dir=PROJECT_ROOT) as temp:

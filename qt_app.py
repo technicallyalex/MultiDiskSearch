@@ -7,20 +7,26 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import argparse
 import time
 from copy import deepcopy
+from contextlib import closing
 from datetime import datetime
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QThread, QUrl, QTimer
-from PySide6.QtGui import QGuiApplication, QFontDatabase, QIcon
+from PySide6.QtCore import QBuffer, QIODevice, QLockFile, QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QThread, QUrl, QTimer
+from PySide6.QtGui import QImage, QImageReader, QGuiApplication, QFontDatabase, QIcon
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
-from relink_core import filename, location_name, protected_location, rank_sources, select_source
+from relink_core import (RELINK_BATCH_SIZE, filename, location_kind, location_name, protected_location,
+                         rank_sources, relink_destination, select_source)
+import mcp_access
+import standalone
+import standalone_help
 from version import VERSION
 from search_engine import search, search_index_first, index_disk_usage, format_bytes, FileIndex, canonical, roots_for_search
 from auto_index import ChangeMonitor, apply_changes
@@ -86,13 +92,14 @@ class Bridge:
         return response['result']
 
 
-def file_thumbnail(path, cancel):
+def file_thumbnail(path, cancel, seek=0):
     """Decode a small local preview, without importing candidates into Resolve."""
     ffmpeg = shutil.which('ffmpeg')
     if not ffmpeg or cancel.is_set():
         return ''
     try:
-        result = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-i', path,
+        seek_args = ['-ss', f'{seek:.3f}'] if seek > 0 else []
+        result = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', *seek_args, '-i', path,
                                  '-frames:v', '1', '-vf', 'scale=320:180:force_original_aspect_ratio=decrease',
                                  '-f', 'image2pipe', '-c:v', 'mjpeg', '-'],
                                 capture_output=True, timeout=10,
@@ -102,6 +109,118 @@ def file_thumbnail(path, cancel):
     except (OSError, subprocess.TimeoutExpired):
         pass
     return ''
+
+
+def preview_sources(timeline, cancel):
+    """Favor substantial shots near the middle of the current edit."""
+    if not timeline or cancel.is_set():
+        return
+    ranked = []
+    try:
+        first, end = timeline.GetStartFrame(), timeline.GetEndFrame()
+        midpoint = (first + end) / 2
+        span = max(1, end - first)
+        for track in range(1, min(timeline.GetTrackCount('video'), 12) + 1):
+            if cancel.is_set():
+                return
+            if timeline.GetIsTrackEnabled('video', track) is False:
+                continue
+            items = timeline.GetItemListInTrack('video', track) or []
+            for item in items[::max(1, (len(items) + 63) // 64)]:
+                start, duration = item.GetStart(), item.GetDuration()
+                distance = abs(start + duration / 2 - midpoint) / span
+                if duration > 0:
+                    ranked.append((duration / (1 + 3 * distance), item))
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        pass
+    items = [item for _, item in sorted(ranked, key=lambda entry: entry[0], reverse=True)[:16]]
+    try:
+        current = timeline.GetCurrentVideoItem()
+        if current and current not in items:
+            items.append(current)
+    except (AttributeError, RuntimeError):
+        pass
+    for item in items:
+        if cancel.is_set():
+            return
+        clip = item.GetMediaPoolItem()
+        if clip:
+            yield clip, item
+
+
+def project_preview(project, cancel):
+    """Use a frame from the edit, with the Resolve timeline still as a fallback."""
+    result = dict(image='', timeline='', count=0, source='')
+    timeline = None
+    if cancel.is_set():
+        return result
+    try:
+        result['count'] = project.GetTimelineCount() or 0
+        timeline = project.GetCurrentTimeline()
+        if timeline:
+            result['timeline'] = timeline.GetName() or ''
+            frame = timeline.GetCurrentClipThumbnailImage() or {}
+            w, h = int(frame.get('width', 0)), int(frame.get('height', 0))
+            if 0 < w <= 4096 and 0 < h <= 4096 and frame.get('data'):
+                pixels = base64.b64decode(frame['data'])
+                if len(pixels) == w*h*3:
+                    image = QImage(pixels, w, h, w*3, QImage.Format_RGB888)
+                    result.update(image=preview_url(image), source='Timeline still')
+    except Exception:
+        pass  # Resolve may not have a Color page thumbnail.
+    fallback = result['image']
+    try:
+        tried = set()
+        for clip, item in preview_sources(timeline, cancel):
+            if cancel.is_set():
+                break
+            try:
+                path = clip.GetClipProperty('File Path')
+                if not path or path in tried or candidate_media_kind(path) not in ('video', 'image') or not os.path.isfile(path):
+                    continue
+            except Exception:
+                continue
+            tried.add(path)
+            seek = 0
+            if item and candidate_media_kind(path) == 'video':
+                try:
+                    first, end = item.GetSourceStartFrame(), item.GetSourceEndFrame()
+                    fps = float(clip.GetClipProperty('FPS'))
+                    if fps > 0 and 0 <= first < end:
+                        seek = (first + end - 1) / (2 * fps)
+                except Exception:
+                    pass  # Older Resolve versions may not expose source offsets.
+            image = (preview_url(read_preview_image(path)) if candidate_media_kind(path) == 'image'
+                     else file_thumbnail(path, cancel, seek))
+            if image:
+                result.update(image=image, source='Timeline source')
+                return result
+            if len(tried) >= 2:
+                break
+    except Exception:
+        pass  # A missing still should never interrupt inventory.
+    result['image'] = fallback
+    return result
+
+
+def read_preview_image(path):
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if not size.isValid() or size.width() * size.height() > 50_000_000:
+        return QImage()
+    reader.setScaledSize(size.scaled(640, 360, Qt.KeepAspectRatio))
+    return reader.read()
+
+
+def preview_url(image):
+    if image.isNull():
+        return ''
+    data = QBuffer()
+    data.open(QIODevice.WriteOnly)
+    if not image.scaled(640, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(data, 'JPEG', 78):
+        return ''
+    return 'data:image/jpeg;base64,' + base64.b64encode(data.data()).decode('ascii')
 
 
 def candidate_media_kind(path):
@@ -220,7 +339,154 @@ class Controller(QObject):
     autoChange = Signal(str, object)
     watchStateChanged = Signal(str, str)
     appVersion = Property(str, lambda self: VERSION, constant=True)
-    connected = Property(bool, lambda self: self.bridge is not None, constant=True)
+    mcpPanel = Property(str, lambda self: 'McpPanel.qml' if mcp_access.installation() else '', constant=True)
+    mcpCommand = Property(str, lambda self: str(Path(sys.executable).with_name('MultiDiskSearchCLI.exe')
+                          if getattr(sys, 'frozen', False) else
+                          Path(__file__).parent / 'build/bundle/MultiDiskSearch/MultiDiskSearchCLI.exe'), constant=True)
+    projectsChanged = Signal()
+    previewsChanged = Signal()
+    previewVersion = Property(int, lambda self: self._preview_version, notify=previewsChanged)
+
+    @Slot(str, result='QVariantMap')
+    def projectPreview(self, name):
+        preview = self._project_previews.get(name, {})
+        key = self._project_cover_keys.get(name)
+        if key and key not in self._project_covers:
+            cover = ''
+            path = self.config.with_name('project-covers.sqlite3')
+            if path.is_file():
+                try:
+                    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
+                        row = db.execute('SELECT image FROM covers WHERE key=?', (key,)).fetchone()
+                        if row and isinstance(row[0], str) and row[0].startswith('data:image/jpeg;base64,'):
+                            cover = row[0]
+                except (OSError, sqlite3.Error):
+                    pass
+            self._project_covers[key] = cover
+        cover = self._project_covers.get(key, '')
+        return dict(preview, image=cover, source='Project cover', custom=True) if cover else preview
+
+    def write_project_cover(self, name, image):
+        key = self._project_cover_keys.get(name)
+        if not key:
+            return 'Refresh the project list to identify this project before setting a cover.'
+        path = self.config.with_name('project-covers.sqlite3')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                db.execute('CREATE TABLE IF NOT EXISTS covers (key TEXT PRIMARY KEY, image TEXT NOT NULL)')
+                if image:
+                    db.execute('INSERT OR REPLACE INTO covers VALUES (?, ?)', (key, image))
+                else:
+                    db.execute('DELETE FROM covers WHERE key=?', (key,))
+        except (OSError, sqlite3.Error) as error:
+            return 'Could not save project cover. ' + str(error)
+        self._project_covers[key] = image
+        self._preview_version += 1
+        self.previewsChanged.emit()
+        return ''
+
+    @Slot(str, QUrl, result=str)
+    def chooseProjectCover(self, name, url):
+        if not url.isLocalFile():
+            return 'Choose a local image file.'
+        image = preview_url(read_preview_image(url.toLocalFile()))
+        return self.write_project_cover(name, image) if image else 'Could not read this image.'
+
+    @Slot(str, result=str)
+    def pinProjectPreview(self, name):
+        image = self._project_previews.get(name, {}).get('image')
+        if not image:
+            return 'Load a project preview first.'
+        return self.write_project_cover(name, image)
+
+    @Slot(str, result=str)
+    def clearProjectCover(self, name):
+        return self.write_project_cover(name, '')
+
+    @Slot('QStringList')
+    def loadProjectPreviews(self, names):
+        if self._busy or not self.library:
+            return
+        allowed = {e['name'] for e in self._projects.get('entries', []) if e['available']}
+        names = list(dict.fromkeys(n for n in names if n in allowed))
+        if not names:
+            return
+        self._status = ''
+        def task(emit):
+            for i, name in enumerate(names):
+                if self.cancel.is_set():
+                    return
+                emit('phase', ('Previewing ' + name, i, len(names)))
+                result = self.library.preview(name, lambda p: project_preview(p, self.cancel))
+                if not self.cancel.is_set():
+                    emit('project_preview', (name, result))
+                emit('phase', ('Previewing ' + name, i + 1, len(names)))
+        self.start(task)
+
+    connected = Property(bool, lambda self: self.bridge is not None or self.library is not None, constant=True)
+    isStandalone = Property(bool, lambda self: self.library is not None, constant=True)
+    integration = Property(bool, lambda self: self.bridge is not None, constant=True)
+    standaloneSummary = Property(str, lambda self: standalone_help.SUMMARY, constant=True)
+    standaloneDetails = Property('QVariantList', lambda self: standalone_help.DETAILS, constant=True)
+    standaloneEnabled = Property(bool, lambda self: self._standalone_enabled, notify=changed)
+    projectList = Property('QVariantMap', lambda self: self._projects, notify=projectsChanged)
+    selectedProjects = Property('QStringList', lambda self: self._selected, notify=changed)
+
+    @Slot(bool)
+    def setStandalone(self, enabled):
+        if self.bridge is None:
+            return
+        try:
+            standalone.set_preference(self.config, enabled)
+            self._standalone_enabled = enabled
+            self._status = 'Standalone launch ' + ('enabled.' if enabled else 'disabled.')
+        except OSError as error:
+            self._status = str(error)
+        self.changed.emit()
+
+    def clear_queue(self):
+        self._rows = []
+        self._search_state = ''
+        self._status = ''
+        self.scan_complete = False
+        self.matches = {}
+        self.rowsChanged.emit()
+
+    @Slot(str, str)
+    def browseProjects(self, action, folder):
+        if not self.library or self._busy:
+            return
+        self._status = ''
+        def task(emit):
+            emit('phase', ('Connecting to Resolve Studio', 0, 0))
+            emit('projects', self.library.browse(action, folder))
+        self.start(task)
+
+    @Slot('QStringList')
+    def selectProjects(self, names):
+        if self._busy or not self.library:
+            return
+        requested = set(names)
+        selected = [e['name'] for e in self._projects.get('entries', []) if e['available'] and e['name'] in requested]
+        if selected != self._selected:
+            self.clear_queue()
+            self._selected = selected
+            self.changed.emit()
+
+    @Slot(QUrl)
+    def saveQueue(self, folder):
+        if not self.library or self._busy or not self.scan_complete or not self.readyCount:
+            return
+        backup = folder.toLocalFile()
+        if not folder.isEmpty() and not backup:
+            self._status = 'Choose a local backup folder.'
+            self.changed.emit()
+            return
+        rows = deepcopy(self._rows)
+        self._status = ''
+        self.start(lambda emit: self.library.apply(rows, emit, self.cancel, backup))
+
 
     def __init__(self, bridge, config=None, monitor=False):
         super().__init__()
@@ -232,7 +498,20 @@ class Controller(QObject):
         self._update_installer = None
         self._update_status = ''
         self._update_url = ''
+        self._update_version = ''
+        self._update_notes = ''
+        self._update_asset = None
+        self._update_progress = 0.0
         self.config = config or Path(os.environ.get('APPDATA', str(Path.home()))) / 'MultiDiskSearch/settings.json'
+        self._selected, self._projects = [], {}
+        self._project_previews, self._preview_version = {}, 0
+        self._project_cover_keys, self._project_covers = {}, {}
+        try:
+            self._standalone_enabled = standalone.preference(self.config)
+        except (OSError, UnicodeError):
+            self._standalone_enabled = False
+        self.library = standalone.Library() if bridge is None and self._standalone_enabled else None
+        monitor = monitor and self.connected
         self._roots, self._rows = [], []
         self._roots_model = EntryListModel('path', self)
         self._media_model = EntryListModel('key', self)
@@ -267,6 +546,10 @@ class Controller(QObject):
         self._index_labels = {}
         self._index_disk_size = '0 B'
         self._auto_enabled = True
+        self._mcp_enabled = False
+        self._mcp_blocked = True
+        self._mcp_error = ''
+        self._mcp_read_error = False
         self._allow_monitor = monitor
         self._monitor = None
         self._monitor_signature = None
@@ -298,6 +581,8 @@ class Controller(QObject):
             if type(worker_limit) is int and 0 <= worker_limit <= 8:
                 self._max_workers = worker_limit
             self._auto_enabled = settings.get('auto_index', True) is True
+            self._mcp_enabled = mcp_access.permitted(settings)
+            self._mcp_blocked = not mcp_access.writes_permitted(settings)
             folder = settings.get('index_folder')
             if isinstance(folder, str) and folder.strip():
                 self._index_folder = folder
@@ -321,6 +606,13 @@ class Controller(QObject):
                               self._update_worker is not None or self._update_installer is not None, notify=updateChanged)
     updateStatus = Property(str, lambda self: self._update_status, notify=updateChanged)
     updateUrl = Property(str, lambda self: self._update_url, notify=updateChanged)
+    updateVersion = Property(str, lambda self: self._update_version, notify=updateChanged)
+    updateNotes = Property(str, lambda self: self._update_notes, notify=updateChanged)
+    updateSize = Property(str, lambda self: f'{self._update_asset[3] / (1024**2):.1f} MiB'
+                          if self._update_asset else '', notify=updateChanged)
+    updateCanInstall = Property(bool, lambda self: self._update_asset is not None, notify=updateChanged)
+    updateDownloading = Property(bool, lambda self: self._update_worker is not None, notify=updateChanged)
+    updateProgress = Property(float, lambda self: self._update_progress, notify=updateChanged)
 
     @Slot()
     def checkForUpdates(self):
@@ -335,7 +627,11 @@ class Controller(QObject):
         reply = self._update_network.get(request)
         self._update_reply = reply
         self._update_url = ''
-        self._update_status = ''
+        self._update_version = ''
+        self._update_notes = ''
+        self._update_asset = None
+        self._update_progress = 0.0
+        self._update_status = 'Checking for updates…'
         reply.finished.connect(self.finishUpdateCheck)
         # Bound the full request, including connections that keep sending small chunks.
         deadline = QTimer(reply)
@@ -361,11 +657,12 @@ class Controller(QObject):
                 if release['draft'] or release['prerelease']:
                     raise ValueError('Expected a stable release')
                 if release_version(tag) > release_version(VERSION):
+                    self._update_asset = installer_asset(release) if installed_app() else None
+                    self._update_version = tag.lstrip('v')
+                    notes = release.get('body')
+                    self._update_notes = notes.strip()[:24000] if isinstance(notes, str) else ''
                     self._update_status = f'{tag.lstrip("v")} is available.'
                     self._update_url = f'{RELEASES_URL}/tag/{tag}'
-                    asset = installer_asset(release) if installed_app() else None
-                    if asset:
-                        self.startUpdateDownload(asset)
                 else:
                     self._update_status = 'No newer release available.'
         except (KeyError, TypeError, ValueError):
@@ -374,22 +671,43 @@ class Controller(QObject):
             reply.deleteLater()
             self.updateChanged.emit()
 
-    def startUpdateDownload(self, asset):
+    @Slot()
+    def installUpdate(self):
+        if self.updateChecking or self._update_asset is None:
+            return
+        asset = self._update_asset
+        self._update_cancel.clear()
+        self._update_progress = 0.0
         self._update_status = 'Downloading update…'
+
         def task(emit):
-            path = download_installer(asset, self._update_cancel, lambda *_: None)
+            previous = -1
+
+            def progress(done, total):
+                nonlocal previous
+                percent = done * 100 // total
+                if percent != previous:
+                    previous = percent
+                    emit('progress', percent / 100)
+
+            path = download_installer(asset, self._update_cancel, progress)
             emit('downloaded', path)
         self._update_worker = Worker(task)
         self._update_worker.event.connect(self.receiveUpdate)
         self._update_worker.finished.connect(self.finishUpdateDownload)
         self._update_worker.start()
+        self.updateChanged.emit()
 
     @Slot(str, object)
     def receiveUpdate(self, kind, data):
         if kind == 'downloaded':
             self._update_installer = data
+        elif kind == 'progress' and not self._update_cancel.is_set():
+            self._update_progress = data
+            self.updateChanged.emit()
         elif kind == 'error':
-            self._update_status = f'Update download failed. {data}'
+            self._update_status = ('Update download canceled.' if self._update_cancel.is_set()
+                                   else f'Update download failed. {data}')
             self.updateChanged.emit()
 
     @Slot()
@@ -397,8 +715,20 @@ class Controller(QObject):
         self._update_worker.deleteLater()
         self._update_worker = None
         if self._update_installer is not None:
-            self.applyUpdateWhenIdle()
+            if self._update_cancel.is_set():
+                self.removeDownloadedUpdate(self._update_installer)
+                self._update_installer = None
+                self._update_status = 'Update download canceled.'
+            else:
+                self.applyUpdateWhenIdle()
         self.updateChanged.emit()
+
+    @Slot()
+    def cancelUpdateDownload(self):
+        if self._update_worker is not None:
+            self._update_cancel.set()
+            self._update_status = 'Canceling download…'
+            self.updateChanged.emit()
 
     @Slot()
     def applyUpdateWhenIdle(self):
@@ -454,6 +784,7 @@ class Controller(QObject):
         self._media_model.sync(self.filtered_rows())
 
     roots = Property('QVariantList', lambda self: [dict(r,
+        locationKind=location_kind(r['path']),
         scanState=self.location_state(r['path']).get('state', 'Ready'),
         scanDetail=self.location_detail(r['path']),
         indexDetail=self._index_labels.get(canonical(r['path']), 'Not indexed'),
@@ -465,6 +796,54 @@ class Controller(QObject):
     indexDiskSize = Property(str, lambda self: self._index_disk_size, notify=changed)
     autoIndexEnabled = Property(bool, lambda self: self._auto_enabled, notify=changed)
     autoIndexStatus = Property(str, lambda self: self._auto_status, notify=changed)
+    @Slot(str, result=bool)
+    def copyMcpPrompt(self, prompt):
+        clipboard = QGuiApplication.clipboard()
+        clipboard.setText(prompt)
+        return clipboard.text() == prompt
+
+    mcpEnabled = Property(bool, lambda self: self._mcp_enabled, notify=changed)
+    mcpError = Property(str, lambda self: self._mcp_error, notify=changed)
+    mcpReadError = Property(bool, lambda self: self._mcp_read_error, notify=changed)
+
+    mcpBlocked = Property(bool, lambda self: self._mcp_blocked, notify=changed)
+
+    def read_settings(self):
+        settings = json.loads(self.config.read_text(encoding='utf-8-sig')) if self.config.exists() else {}
+        if not isinstance(settings, dict):
+            raise ValueError('Invalid settings file.')
+        return settings
+
+    @Slot()
+    def refreshMcpAccess(self):
+        read_error = False
+        try:
+            settings = self.read_settings()
+        except (ValueError, OSError):
+            settings = {}
+            read_error = True
+        state = mcp_access.permitted(settings), not mcp_access.writes_permitted(settings)
+        if (*state, read_error) != (self._mcp_enabled, self._mcp_blocked, self._mcp_read_error):
+            self._mcp_enabled, self._mcp_blocked = state
+            self._mcp_read_error = read_error
+            self.changed.emit()
+
+    def update_mcp(self, changes):
+        try:
+            self.write_settings(changes, permissions=True)
+            self._mcp_error = ''
+        except (OSError, ValueError) as error:
+            self._mcp_error = 'Could not change MCP access: ' + str(error)
+        self.refreshMcpAccess()
+        self.changed.emit()
+
+    @Slot(bool)
+    def setMcpEnabled(self, enabled):
+        self.update_mcp(dict(mcp_install=mcp_access.installation(), mcp_enabled=enabled, mcp_allow_writes=False))
+
+    @Slot(bool)
+    def setMcpBlocked(self, blocked):
+        self.update_mcp(dict(mcp_allow_writes=not blocked))
 
     @Slot(bool)
     def setAutoIndex(self, enabled):
@@ -733,6 +1112,28 @@ class Controller(QObject):
         if kind == 'rows':
             self._rows = deepcopy(data)
             self.rowsChanged.emit()
+        elif kind == 'project_preview':
+            name, preview = data
+            self._project_previews[name] = preview
+            self._preview_version += 1
+            self.previewsChanged.emit()
+        elif kind == 'projects':
+            if 'entries' not in data:
+                data['entries'] = standalone.project_entries(data['names'], data.get('folders', []), {})
+            available = {e['name'] for e in data['entries'] if e['available']}
+            self._project_cover_keys = {e['name']: e['coverKey'] for e in data['entries'] if e.get('coverKey')}
+            self._project_covers.clear()
+            selected = [n for n in self._selected if n in available] if data.get('same') else []
+            if not data.get('same') or selected != self._selected:
+                self.clear_queue()
+                self._selected = selected
+            old = {e['name']: e['modified'] for e in self._projects.get('entries', [])}
+            keep = {e['name'] for e in data['entries'] if old.get(e['name']) == e['modified']} if data.get('same') else set()
+            self._project_previews = {n: v for n, v in self._project_previews.items() if n in keep}
+            self._preview_version += 1
+            self.previewsChanged.emit()
+            self._projects = data
+            self.projectsChanged.emit()
         elif kind == 'phase':
             self._phase, self._done, self._total = data
         elif kind == 'counts':
@@ -810,7 +1211,7 @@ class Controller(QObject):
             self._busy = False
             if self.cancel.is_set():
                 self._phase = 'Stopped'
-                if self._status == 'Stopping after the current folder or clip.':
+                if self._status.startswith('Stopping after the current'):
                     self._status = 'Stopped. You can start another search or retry remaining matches.'
                 if self._search_state == 'searching':
                     self._search_state = 'stopped'
@@ -826,16 +1227,34 @@ class Controller(QObject):
             row['status'] = status
         self.rowsChanged.emit()
 
+    def write_settings(self, settings, *, permissions=False):
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(self.config) + '.lock')
+        if not lock.tryLock(1000):
+            raise OSError('Settings are in use. Try again.')
+        try:
+            # A second window saving search options must never restore an old grant.
+            current = self.read_settings()
+            if permissions:
+                if settings.get('mcp_allow_writes') and not mcp_access.permitted(current):
+                    raise ValueError('Turn on MCP access first.')
+                current.update(settings)
+                settings = current
+            else:
+                settings.update({k: v for k, v in current.items() if k.startswith('mcp_')})
+            temporary = self.config.with_suffix('.tmp')
+            temporary.write_text(json.dumps(settings, indent=2), encoding='utf-8')
+            temporary.replace(self.config)
+        finally:
+            lock.unlock()
+
     def save(self):
         try:
-            self.config.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.config.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'roots': [r['path'] for r in self._roots],
+            self.write_settings({'roots': [r['path'] for r in self._roots],
                 'scope': self._scope, 'method': self._method, 'worker_limit': self._max_workers,
                 'duplicate_policy': self._duplicate_policy,
-                'index_folder': self._index_folder, 'auto_index':self._auto_enabled}, indent=2), encoding='utf-8')
-            temporary.replace(self.config)
-        except OSError as error:
+                'index_folder': self._index_folder, 'auto_index': self._auto_enabled})
+        except (OSError, ValueError) as error:
             self._status = 'Could not save locations: ' + str(error)
         self.rootsChanged.emit()
         self.changed.emit()
@@ -864,12 +1283,12 @@ class Controller(QObject):
     @Slot()
     def stop(self):
         self.cancel.set()
-        self._status = 'Stopping after the current folder or clip…'
+        self._status = 'Stopping after the current task…'
         self.changed.emit()
 
     @Slot()
     def find(self):
-        if self._busy or not self.bridge:
+        if self._busy or (not self.bridge and not (self.library and self._selected)):
             return
         if not self._roots:
             self._status = 'Add at least one media location.'
@@ -882,6 +1301,8 @@ class Controller(QObject):
         self._errors = ''
         roots = [r['path'] for r in self._roots]
         scope, method, workers, folder = self._scope, self._method, self._max_workers, self._index_folder
+        if self.library:
+            scope = 'project'
         self._search_state = 'searching'
         self._last_search_scope = scope
         self._last_search_method = method
@@ -894,14 +1315,15 @@ class Controller(QObject):
         self.rootsChanged.emit()
         def task(emit):
             emit('phase', ('Reading project', 0, 0))
-            inventory = self.bridge.request('inventory', scope=scope, with_context=True)
+            inventory = (self.library.scan(self._selected, emit, self.cancel, lambda p: project_preview(p, self.cancel)) if self.library else
+                         self.bridge.request('inventory', scope=scope, with_context=True))
             rows = inventory['rows'] if isinstance(inventory, dict) else inventory
             emit('timeline', inventory.get('timeline', '') if isinstance(inventory, dict) else '')
             emit('rows', rows)
             if self.cancel.is_set():
                 return
             if not rows:
-                emit('no_missing_media', 'searched timeline' if scope == 'timeline' else 'current project')
+                emit('no_missing_media', 'searched timeline' if scope == 'timeline' else 'selected projects' if self.library else 'current project')
                 return
             names = {filename(r['old']) for r in rows}
             update = lambda root, data: emit('location', (root, data))
@@ -917,6 +1339,8 @@ class Controller(QObject):
                     emit('index_labels', self.index_labels())
                 except Exception:
                     pass  # A failed index must not discard successfully recovered live results.
+            if self.library and not self.cancel.is_set():
+                self.library.remember(result[0])
             emit('matched', result)
             if self.cancel.is_set():
                 return
@@ -928,7 +1352,7 @@ class Controller(QObject):
                 target = select_source(row['old'], candidates, duplicate_policy)
                 image = file_thumbnail(target, self.cancel) if target else ''
                 label = 'Found source preview'
-                if not image:
+                if not image and self.bridge:
                     try:
                         image = self.bridge.request('thumbnail', key=row['key'])
                     except Exception:
@@ -1027,29 +1451,43 @@ class Controller(QObject):
 
     @Slot()
     def relink(self):
-        if self._busy or not self.scan_complete:
+        if self.library or self._busy or not self.scan_complete:
             return
-        selected = [(i, dict(r)) for i, r in enumerate(self._rows) if r['target']]
-        if not selected:
+        folders = {}
+        for index, row in enumerate(self._rows):
+            if row['target']:
+                folders.setdefault(relink_destination(row['target']), []).append(
+                    (index, {'key': row['key'], 'target': row['target']}))
+        total = sum(map(len, folders.values()))
+        if not total:
             return
+        unresolved = self.unresolvedCount
         def task(emit):
-            success = failed = 0
+            completed = success = 0
             self.bridge.request('validate_scope')
-            emit('phase', ('Relinking clips', 0, len(selected)))
-            for done, (index, row) in enumerate(selected, 1):
+            emit('phase', ('Relinking clips', 0, total))
+            batches = (rows[start:start + RELINK_BATCH_SIZE]
+                       for rows in folders.values() for start in range(0, len(rows), RELINK_BATCH_SIZE))
+            for batch in batches:
                 if self.cancel.is_set():
                     break
                 try:
-                    self.bridge.request('relink', key=row['key'], target=row['target'])
-                    emit('relinked', (index, 'Relinked'))
-                    success += 1
+                    results = self.bridge.request('relink_batch', items=[item for _, item in batch])
                 except Exception as error:
-                    emit('relinked', (index, str(error)))
-                    failed += 1
-                emit('phase', ('Relinking clips', done, len(selected)))
-            status = f'{success} relinked · {failed} failed'
+                    results = dict.fromkeys((item['key'] for _, item in batch), str(error))
+                for index, item in batch:
+                    error = results.get(item['key'], 'Resolve did not return a relink result.')
+                    if error is None:
+                        success += 1
+                    emit('relinked', (index, 'Relinked' if error is None else error))
+                completed += len(batch)
+                emit('phase', ('Relinking clips', completed, total))
+            if success == unresolved:
+                emit('status', '')
+                return
+            status = f'{success} relinked · {completed - success} failed'
             if self.cancel.is_set():
-                status += f' · {len(selected) - success - failed} not attempted'
+                status += f' · {total - completed} not attempted'
             emit('status', status + ('. Save the project in Resolve.' if success else '.'))
         self.start(task)
 
@@ -1069,7 +1507,7 @@ def main():
     bridge = Bridge(args.port) if args.port is not None else None
     settings_override = os.environ.get('MDS_SETTINGS_PATH')
     controller = Controller(bridge, Path(settings_override) if settings_override else None, monitor=not args.smoke_test)
-    if bridge is None:
+    if bridge is None and not controller.library:
         controller._status = 'Open Workspace > Workflow Integrations > MultiDiskSearch in Resolve Studio.'
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty('backend', controller)

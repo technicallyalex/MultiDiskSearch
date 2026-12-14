@@ -29,12 +29,13 @@ ComboBox {
         border.color: control.visualFocus ? Theme.accent : Theme.border
     }
     delegate: ItemDelegate {
+        id: option
         required property var modelData
         required property int index
         width: control.width - 10; height: 38
         highlighted: control.highlightedIndex === index
-        contentItem: Text { text: modelData; color: Theme.text; font: control.font; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
-        background: Rectangle { radius: 4; color: highlighted ? "#35445e" : "transparent" }
+        contentItem: Text { text: modelData; color: option.index === control.currentIndex ? Theme.accent : Theme.text; font: control.font; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
+        background: Rectangle { radius: 4; color: option.highlighted ? "#35445e" : "transparent" }
     }
     popup: Popup {
         y: control.height + 5; width: control.width; padding: 5
