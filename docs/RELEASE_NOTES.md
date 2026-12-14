@@ -1,11 +1,37 @@
 # MultiDiskSearch 2.0.0
 
-- **Relink multiple projects.** Standalone mode searches saved locations for missing media across a queue of projects, then lets you review matches before applying and saving them.
-- **Batch relinks by destination folder.** Clips going to the same folder are passed to Resolve together. MultiDiskSearch still verifies each clip’s new path.
-- **Find and review footage with an agent, if you opt in.** Install and enable the local MCP server to let an agent inspect missing media, search saved locations, and compare duplicates. Agents start read-only. Relinking requires explicit permission, selected source paths, and a current search plan. The Resolve integration and standalone relinking work with MCP left out of Setup.
-- **Review updates before installing.** The Software update panel shows available versions, release notes, and download progress. Setup includes maintenance and uninstall, preserves user data by default, and shows diagnostics when installation is blocked.
+**2.0 is a major overhaul of MultiDiskSearch.** It expands the single-project relinking tool into a Windows app that can search and relink a queue of Resolve projects, batches relinks inside Resolve, and rebuilds how updates, repair, and removal work. Both relinking workflows are available without the optional AI integration.
 
-Requires 64-bit Windows 10 or 11 and DaVinci Resolve Studio 21.2. Enable local external scripting for Standalone mode. On 1.1.0 through 1.1.2, use **Settings → Check for updates**. On 1.0.0 or 1.0.1, run the Windows installer directly.
+### Search and relink across projects
+
+- **Standalone mode** searches your saved drives, folders, network shares, and indexes for missing media across several projects in one pass. Select single-user projects from one library folder, then review their matches together before applying changes.
+- Find projects by name or notes and sort by name, modification date, or creation date. Load a preview from a project’s edit or assign a saved cover to identify it later.
+- **Relink and save** updates each affected project in place. Choose **Back up first** to export a `.drp` for each affected project before updating it. The queue opens projects one at a time in Resolve, so save and close your active project before starting.
+
+### Batch relinking and verification in Resolve
+
+- MultiDiskSearch groups clips by destination folder and sends each group to Resolve in batches. It reads back each clip’s path to verify the result and keeps failed targets available for retry.
+- **All sources found** means every missing clip has a candidate. **All missing clips relinked** confirms that Resolve reported and MultiDiskSearch verified the new paths. Save the project in Resolve after reviewing the result.
+- Open the integration from **Workspace → Workflow Integrations → MultiDiskSearch** to work on the open project or current timeline.
+
+### Optional agent access with project safeguards
+
+- Install and enable the local MCP server to let an agent inventory missing clips, search saved locations, compare duplicates, and prepare proposed source paths. Access is off by default. When enabled, **Block project changes** defaults to on. Review the proposed paths and start the relink yourself in MultiDiskSearch.
+- Agent-driven relinking requires you to turn off **Block project changes** and reconnect with write access. The server requires exact source paths, explicit confirmation, and a current search plan. It rejects stale plans and verifies each relink.
+- The server runs locally without opening a network port. Your agent may share project names or file paths with its AI provider.
+
+### Updates, repair, and removal
+
+- **Check for updates** shows release notes before downloading. You can cancel the download. MultiDiskSearch verifies the installer checksum before asking for Windows approval.
+- Run Setup again to repair the installation, change standalone or MCP options, or uninstall. Upgrades preserve existing choices and user data by default. During removal, choose separately whether to keep settings and project covers or remove the index.
+- When setup is blocked, see which apps or paths are involved and copy diagnostics before retrying. During install or removal, open **Show file activity** to see the latest file operations.
+
+### Install or upgrade
+
+Requires 64-bit Windows 10 or 11 and DaVinci Resolve Studio 21.2. Standalone mode requires local external scripting in Resolve Studio.
+
+- **1.1.0 through 1.1.2.** Use **Settings → Check for updates**. Downloads were verified using each version’s updater.
+- **1.0.0 or 1.0.1.** Download and run the Windows installer. Isolated upgrades from all five earlier public versions preserved settings and a working index.
 
 # MultiDiskSearch 1.1.2
 
