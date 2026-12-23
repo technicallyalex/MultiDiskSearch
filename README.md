@@ -1,4 +1,4 @@
-# MultiDiskSearch 2.0
+# MultiDiskSearch
 
 MultiDiskSearch finds and relinks missing media in DaVinci Resolve Studio. It searches saved drives, folders, and network shares using direct scans, a local file index, or both. Use it inside Resolve for the open project or from Windows to search and relink a queue of projects.
 
